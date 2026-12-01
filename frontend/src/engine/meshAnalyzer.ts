@@ -1,0 +1,469 @@
+import * as THREE from "three";
+import { BUILD_VOLUME_MM, MATERIALS, MaterialId } from "../data/catalog";
+
+export type SupportPillar = {
+  x: number;
+  z: number;
+  yBottom: number;
+  yTop: number;
+  height: number;
+};
+
+type ColumnHit = {
+  y: number;
+  ny: number;
+};
+
+type GridColumn = {
+  x: number;
+  z: number;
+  cellArea: number;
+  hits: ColumnHit[];
+};
+
+export type OverhangBin = {
+  // binned by downward ny threshold for instant support-angle recalculation
+  areaMm2: number;
+  absNy: number; // sin(angle_from_vertical) = -ny > 0
+};
+
+export type GeometryAnalysis = {
+  dims: { x: number; y: number; z: number };
+  triangles: number;
+  volumeCm3: number;
+  isWatertight: boolean;
+  surfaceAreaCm2: number;
+  sideAreaMm2: number;
+  flatAreaMm2: number;
+  columns: GridColumn[];
+  downwardFaces: OverhangBin[];
+};
+
+export type PrintConfig = {
+  material: MaterialId;
+  layerHeight: number;
+  infill: number;
+  walls: number;
+  supports: boolean;
+  supportAngle: number;
+};
+
+export type CostConfig = {
+  filamentPerKg: number;
+  machinePerHour: number;
+  labor: number;
+  delivery: number;
+  deliveryEnabled: boolean;
+  markup: number;
+  quantity: number;
+};
+
+export type QuoteBreakdown = {
+  unitMaterialCost: number;
+  unitMachineCost: number;
+  materialCost: number;
+  machineCost: number;
+  laborCost: number;
+  deliveryCost: number;
+  baseCost: number;
+  markupAmount: number;
+  total: number;
+  unitPrice: number;
+};
+
+export type SimulationEstimate = {
+  dims: { x: number; y: number; z: number };
+  triangles: number;
+  volumeCm3: number;
+  isWatertight: boolean;
+  surfaceAreaCm2: number;
+  overhangAreaCm2: number;
+  modelWeightG: number;
+  supportWeightG: number;
+  weightG: number;
+  layers: number;
+  printTimeSec: number;
+  filamentMeters: number;
+  supportPillars: SupportPillar[];
+  warnings: string[];
+  quote: QuoteBreakdown;
+  source: "browser-simulator" | "cura-api";
+};
+
+const GRID_RES = 36;
+const LINE_WIDTH_MM = 0.4;
+const FILAMENT_DIAMETER_MM = 1.75;
+
+export function extractGeometryAnalysis(root: THREE.Object3D): GeometryAnalysis {
+  root.updateMatrixWorld(true);
+
+  const v0 = new THREE.Vector3();
+  const v1 = new THREE.Vector3();
+  const v2 = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const cross = new THREE.Vector3();
+  const min = new THREE.Vector3(Infinity, Infinity, Infinity);
+  const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+
+  type TriRecord = {
+    x0: number;
+    y0: number;
+    z0: number;
+    x1: number;
+    y1: number;
+    z1: number;
+    x2: number;
+    y2: number;
+    z2: number;
+    ny: number;
+  };
+
+  const horizontalTris: TriRecord[] = [];
+  const downwardFaces: OverhangBin[] = [];
+
+  let triangles = 0;
+  let signedVolumeMm3 = 0;
+  let surfaceAreaMm2 = 0;
+  let sideAreaMm2 = 0;
+  let flatAreaMm2 = 0;
+
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh) || node.userData?.isHelper) return;
+    const geom = node.geometry as THREE.BufferGeometry | undefined;
+    if (!geom) return;
+    const pos = geom.getAttribute("position");
+    if (!pos) return;
+
+    const index = geom.getIndex();
+    const matrix = node.matrixWorld;
+    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+      v0.fromBufferAttribute(pos, i0).applyMatrix4(matrix);
+      v1.fromBufferAttribute(pos, i1).applyMatrix4(matrix);
+      v2.fromBufferAttribute(pos, i2).applyMatrix4(matrix);
+
+      min.min(v0).min(v1).min(v2);
+      max.max(v0).max(v1).max(v2);
+      triangles++;
+
+      cross.crossVectors(v1, v2);
+      signedVolumeMm3 += v0.dot(cross) / 6;
+
+      e1.subVectors(v1, v0);
+      e2.subVectors(v2, v0);
+      cross.crossVectors(e1, e2);
+      const area = 0.5 * cross.length();
+      if (area <= 1e-6) continue;
+
+      surfaceAreaMm2 += area;
+      const ny = cross.y / (2 * area);
+      flatAreaMm2 += area * Math.abs(ny);
+      sideAreaMm2 += area * Math.sqrt(Math.max(0, 1 - ny * ny));
+
+      const cy = (v0.y + v1.y + v2.y) / 3;
+      if (ny < -0.05 && cy > 0.5) {
+        downwardFaces.push({ areaMm2: area, absNy: -ny });
+      }
+
+      if (Math.abs(ny) >= 0.05) {
+        horizontalTris.push({
+          x0: v0.x,
+          y0: v0.y,
+          z0: v0.z,
+          x1: v1.x,
+          y1: v1.y,
+          z1: v1.z,
+          x2: v2.x,
+          y2: v2.y,
+          z2: v2.z,
+          ny,
+        });
+      }
+    }
+  });
+
+  if (triangles === 0 || !Number.isFinite(min.x)) {
+    return {
+      dims: { x: 0, y: 0, z: 0 },
+      triangles: 0,
+      volumeCm3: 0,
+      isWatertight: false,
+      surfaceAreaCm2: 0,
+      sideAreaMm2: 0,
+      flatAreaMm2: 0,
+      columns: [],
+      downwardFaces: [],
+    };
+  }
+
+  const sizeX = Math.max(0.01, max.x - min.x);
+  const sizeY = Math.max(0.01, max.y - min.y);
+  const sizeZ = Math.max(0.01, max.z - min.z);
+  const bboxVolMm3 = sizeX * sizeY * sizeZ;
+  const absVolMm3 = Math.abs(signedVolumeMm3);
+
+  const isWatertight =
+    absVolMm3 >= bboxVolMm3 * 0.005 && absVolMm3 <= bboxVolMm3 * 1.05;
+  const effectiveVolMm3 = isWatertight ? absVolMm3 : bboxVolMm3 * 0.35;
+
+  // Build spatial column hits for accurate support detection & visualization
+  const dx = sizeX / GRID_RES;
+  const dz = sizeZ / GRID_RES;
+  const cellArea = dx * dz;
+  const columns: GridColumn[] = new Array(GRID_RES * GRID_RES);
+  for (let iz = 0; iz < GRID_RES; iz++) {
+    for (let ix = 0; ix < GRID_RES; ix++) {
+      columns[iz * GRID_RES + ix] = {
+        x: min.x + (ix + 0.5) * dx,
+        z: min.z + (iz + 0.5) * dz,
+        cellArea,
+        hits: [],
+      };
+    }
+  }
+
+  for (let i = 0; i < horizontalTris.length; i++) {
+    const tri = horizontalTris[i];
+    const tMinX = Math.min(tri.x0, tri.x1, tri.x2);
+    const tMaxX = Math.max(tri.x0, tri.x1, tri.x2);
+    const tMinZ = Math.min(tri.z0, tri.z1, tri.z2);
+    const tMaxZ = Math.max(tri.z0, tri.z1, tri.z2);
+
+    const ix0 = Math.max(0, Math.floor((tMinX - min.x) / dx));
+    const ix1 = Math.min(GRID_RES - 1, Math.floor((tMaxX - min.x) / dx));
+    const iz0 = Math.max(0, Math.floor((tMinZ - min.z) / dz));
+    const iz1 = Math.min(GRID_RES - 1, Math.floor((tMaxZ - min.z) / dz));
+
+    const denom =
+      (tri.z1 - tri.z2) * (tri.x0 - tri.x2) +
+      (tri.x2 - tri.x1) * (tri.z0 - tri.z2);
+    if (Math.abs(denom) < 1e-9) continue;
+
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const cz = min.z + (iz + 0.5) * dz;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const cx = min.x + (ix + 0.5) * dx;
+        const w0 =
+          ((tri.z1 - tri.z2) * (cx - tri.x2) +
+            (tri.x2 - tri.x1) * (cz - tri.z2)) /
+          denom;
+        if (w0 < -1e-4) continue;
+        const w1 =
+          ((tri.z2 - tri.z0) * (cx - tri.x2) +
+            (tri.x0 - tri.x2) * (cz - tri.z2)) /
+          denom;
+        if (w1 < -1e-4) continue;
+        const w2 = 1 - w0 - w1;
+        if (w2 < -1e-4) continue;
+
+        const y = w0 * tri.y0 + w1 * tri.y1 + w2 * tri.y2 - min.y;
+        columns[iz * GRID_RES + ix].hits.push({ y, ny: tri.ny });
+      }
+    }
+  }
+
+  // Pre-sort hits per column once
+  const activeColumns: GridColumn[] = [];
+  for (let i = 0; i < columns.length; i++) {
+    if (columns[i].hits.length > 0) {
+      columns[i].hits.sort((a, b) => a.y - b.y);
+      activeColumns.push(columns[i]);
+    }
+  }
+
+  return {
+    dims: { x: sizeX, y: sizeY, z: sizeZ },
+    triangles,
+    volumeCm3: effectiveVolMm3 / 1000,
+    isWatertight,
+    surfaceAreaCm2: surfaceAreaMm2 / 100,
+    sideAreaMm2,
+    flatAreaMm2,
+    columns: activeColumns,
+    downwardFaces,
+  };
+}
+
+export function computeQuoteFromMetrics(
+  weightG: number,
+  printTimeSec: number,
+  cost: CostConfig
+): QuoteBreakdown {
+  const qty = Math.max(1, Math.round(cost.quantity || 1));
+  const unitMaterialCost = (weightG / 1000) * Math.max(0, cost.filamentPerKg);
+  const unitMachineCost = (printTimeSec / 3600) * Math.max(0, cost.machinePerHour);
+  const materialCost = unitMaterialCost * qty;
+  const machineCost = unitMachineCost * qty;
+  const laborCost = Math.max(0, cost.labor);
+  const deliveryCost = cost.deliveryEnabled ? Math.max(0, cost.delivery) : 0;
+  const baseCost = materialCost + machineCost + laborCost + deliveryCost;
+  const markupAmount = baseCost * (Math.max(0, cost.markup) / 100);
+  const total = baseCost + markupAmount;
+  const unitPrice = total / qty;
+
+  return {
+    unitMaterialCost,
+    unitMachineCost,
+    materialCost,
+    machineCost,
+    laborCost,
+    deliveryCost,
+    baseCost,
+    markupAmount,
+    total,
+    unitPrice,
+  };
+}
+
+export function estimatePrintFromGeometry(
+  analysis: GeometryAnalysis,
+  print: PrintConfig,
+  cost: CostConfig
+): SimulationEstimate {
+  const matSpec = MATERIALS[print.material];
+  const volumeMm3 = analysis.volumeCm3 * 1000;
+  const layerHeight = Math.max(0.06, Math.min(0.32, print.layerHeight));
+  const walls = Math.max(1, Math.min(10, Math.round(print.walls)));
+  const infillFrac = Math.max(0, Math.min(100, print.infill)) / 100;
+
+  // Overhang calculation based on Cura support_angle (measured from vertical)
+  const sinThreshold = Math.sin((print.supportAngle * Math.PI) / 180);
+  let overhangAreaMm2 = 0;
+  for (let i = 0; i < analysis.downwardFaces.length; i++) {
+    if (analysis.downwardFaces[i].absNy > sinThreshold) {
+      overhangAreaMm2 += analysis.downwardFaces[i].areaMm2;
+    }
+  }
+
+  // Support column detection from pre-sorted vertical ray sweeps
+  const supportPillars: SupportPillar[] = [];
+  let rawSupportAirVolMm3 = 0;
+
+  for (let c = 0; c < analysis.columns.length; c++) {
+    const col = analysis.columns[c];
+    let lastSolidTopY = 0;
+    let lastPillarTopY = -1;
+
+    for (let h = 0; h < col.hits.length; h++) {
+      const hit = col.hits[h];
+      if (hit.ny > 0.05) {
+        if (hit.y > lastSolidTopY) lastSolidTopY = hit.y;
+      } else if (hit.ny < -sinThreshold) {
+        const gap = hit.y - lastSolidTopY;
+        if (gap > 0.8 && Math.abs(hit.y - lastPillarTopY) > 0.5) {
+          rawSupportAirVolMm3 += col.cellArea * gap;
+          supportPillars.push({
+            x: col.x,
+            z: col.z,
+            yBottom: lastSolidTopY,
+            yTop: hit.y,
+            height: gap,
+          });
+          lastPillarTopY = hit.y;
+        }
+      }
+    }
+  }
+
+  // Shell + Top/Bottom skin + Infill decomposition calibrated to generic_fdm_220.json
+  const wallThickness = walls * LINE_WIDTH_MM;
+  const topBottomThickness = Math.max(0.8, 5 * layerHeight);
+  const rawShellVolMm3 =
+    analysis.sideAreaMm2 * wallThickness * 0.88 +
+    analysis.flatAreaMm2 * topBottomThickness * 0.85;
+
+  const shellVolMm3 =
+    volumeMm3 > 0
+      ? volumeMm3 * (1 - Math.exp(-rawShellVolMm3 / volumeMm3))
+      : 0;
+  const interiorVolMm3 = Math.max(0, volumeMm3 - shellVolMm3);
+  const infillVolMm3 = interiorVolMm3 * infillFrac;
+  const modelExtrudedMm3 = shellVolMm3 + infillVolMm3;
+
+  // 15% zigzag support density + interface roof allowance
+  const supportExtrudedMm3 = print.supports ? rawSupportAirVolMm3 * 0.165 : 0;
+
+  const modelWeightG = (modelExtrudedMm3 / 1000) * matSpec.density;
+  const supportWeightG = (supportExtrudedMm3 / 1000) * matSpec.density;
+  const weightG = modelWeightG + supportWeightG;
+
+  const layers = Math.max(1, Math.ceil(analysis.dims.y / layerHeight));
+
+  // Path lengths & speeds from generic_fdm_220.json (effective average incl. accel/corners)
+  const crossSectionMm2 = LINE_WIDTH_MM * layerHeight;
+  const shellPathMm = shellVolMm3 / crossSectionMm2;
+  const infillPathMm = infillVolMm3 / crossSectionMm2;
+  const supportPathMm = supportExtrudedMm3 / crossSectionMm2;
+
+  const basePrintTimeSec =
+    shellPathMm / 26 +
+    infillPathMm / 56 +
+    supportPathMm / 48 +
+    layers * 1.4 +
+    120; // warm-up + purge line + skirt
+
+  const printTimeSec = Math.round(basePrintTimeSec / matSpec.speedFactor);
+
+  // Filament length in meters (1.75 mm diameter)
+  const filamentCrossSectionMm2 =
+    (Math.PI * FILAMENT_DIAMETER_MM * FILAMENT_DIAMETER_MM) / 4;
+  const filamentMeters =
+    (modelExtrudedMm3 + supportExtrudedMm3) / filamentCrossSectionMm2 / 1000;
+
+  // Warnings matching real production constraints
+  const warnings: string[] = [];
+  if (
+    analysis.dims.x > BUILD_VOLUME_MM.x ||
+    analysis.dims.z > BUILD_VOLUME_MM.y ||
+    analysis.dims.y > BUILD_VOLUME_MM.z
+  ) {
+    warnings.push(
+      `Exceeds ${BUILD_VOLUME_MM.x} × ${BUILD_VOLUME_MM.y} × ${BUILD_VOLUME_MM.z} mm FDM build volume — reduce scale or rotate part.`
+    );
+  }
+  if (
+    analysis.dims.x > 0 &&
+    Math.max(analysis.dims.x, analysis.dims.y, analysis.dims.z) < 4
+  ) {
+    warnings.push(
+      "Model is under 4 mm — if exported in meters or inches, increase scale."
+    );
+  }
+  if (!analysis.isWatertight && analysis.triangles > 0) {
+    warnings.push(
+      "Open or non-manifold mesh detected — volume estimated from bounding shell."
+    );
+  }
+  if (!print.supports && overhangAreaMm2 > 150) {
+    warnings.push(
+      `${(overhangAreaMm2 / 100).toFixed(1)} cm² overhangs exceed ${print.supportAngle}° with supports disabled — consider enabling supports or rotating.`
+    );
+  }
+
+  const quote = computeQuoteFromMetrics(weightG, printTimeSec, cost);
+
+  return {
+    dims: analysis.dims,
+    triangles: analysis.triangles,
+    volumeCm3: analysis.volumeCm3,
+    isWatertight: analysis.isWatertight,
+    surfaceAreaCm2: analysis.surfaceAreaCm2,
+    overhangAreaCm2: overhangAreaMm2 / 100,
+    modelWeightG,
+    supportWeightG,
+    weightG,
+    layers,
+    printTimeSec,
+    filamentMeters,
+    supportPillars: print.supports ? supportPillars : [],
+    warnings,
+    quote,
+    source: "browser-simulator",
+  };
+}

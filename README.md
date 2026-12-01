@@ -52,9 +52,13 @@ Configure these **GitHub repository variables/secrets**:
 
 For the recommended setup, leave `VITE_API_URL` empty. The frontend calls `/api/slice`, and the Worker forwards it to `BACKEND_ORIGIN`.
 
-### GitHub Pages fallback
+### GitHub Pages (Interactive Simulator & Demo)
 
-`.github/workflows/deploy-pages.yml` provides an on-demand Pages deployment of the frontend. It is useful as a fallback/demo host, but the slicer API still needs to be reachable separately because GitHub Pages cannot run FastAPI or CuraEngine.
+`.github/workflows/deploy-pages.yml` automatically builds and deploys `frontend/dist` to GitHub Pages on every push to `main` (and via `workflow_dispatch`).
+
+> **Repository setting:** In **Settings → Pages → Build and deployment → Source**, select **GitHub Actions** so Pages serves the built Vite application rather than the raw `README.md`.
+
+On static GitHub Pages, the built-in **Browser Geometry & Print Simulator** runs client-side directly on STL, OBJ, 3MF, and parametric CAD meshes—computing exact triangle volume, overhang area, support pillars, layer counts, print duration, and multi-currency quotes with zero backend required. When connected to FastAPI/CuraEngine (`VITE_API_URL` or via the in-app **CuraEngine API** drawer), quotes can be verified against native G-code slicing.
 
 ## Application architecture
 
@@ -92,18 +96,17 @@ The browser remains responsible for model visualization and interaction. CuraEng
 
 ### Current product
 
-- Interactive Three.js model workspace
+- Interactive Three.js **3D Object Simulator** on a calibrated `220 × 220 × 250 mm` FDM build chamber
+- **6 built-in sample STL objects** (`Cantilever L-Bracket`, `20-Tooth Spur Gear`, `Ergonomic Phone Stand`, `Twisted Ribbed Planter`, `Sensor Housing Tray`, `20mm Calibration Cube`)
+- **Parametric 3D Builder** (`Cantilever Bracket`, `Hollow Enclosure`, `Flanged Cylinder`, `Precision Torus`) with live dimension sliders and `.STL` export
 - STL / OBJ / 3MF upload and drag & drop
-- Orbit, zoom and pan
-- Model dimensions
-- Grid, studio lighting and solid / wireframe presentation
-- Layer height, infill, walls and automatic support controls
-- PLA / PETG / ABS / TPU
-- Material, machine, labor and markup cost model
-- CuraEngine slicing through FastAPI
-- Sliced print time and filament usage
-- Customer price calculation
-- Commercial landing page and responsive UX
+- Real-time Scale (`25%–250%`), 90° X/Y/Z orientation rotation, filament color swatches, wireframe, and camera controls
+- **Overhang Analyzer & Simulated Support Pillars** driven by configurable `supportAngle` (`35°–75°`)
+- **Layer-by-Layer Print Simulator** with Play/Pause animation and Z-height cutaway slider
+- **8 sample currencies** (`USD`, `EUR`, `GBP`, `IRR / Toman`, `CAD`, `AED`, `TRY`, `JPY`) and **3 shop pricing tiers** (`Maker Farm`, `Standard Studio`, `Express Bureau`)
+- Live **Sample Objects & Multi-Currency Price Matrix** with batch quantity amortization (`×1` to `×25`)
+- Transparent cost breakdown bar, quality sensitivity tiers (`Draft`, `Standard`, `Fine`), saved quote basket, and JSON/text quote export
+- Optional CuraEngine G-code slicing verification through FastAPI (`POST /api/slice`)
 
 ## Local development
 
