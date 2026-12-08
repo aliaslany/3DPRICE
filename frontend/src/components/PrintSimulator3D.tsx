@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
@@ -123,30 +123,38 @@ function applyOverhangVertexColors(
   });
 }
 
-export default function PrintSimulator3D({
-  file,
-  parametricGeometry,
-  scalePct,
-  unitMultiplier,
-  rotation,
-  materialId,
-  filamentHex,
-  wireframe,
-  showOverhangs,
-  supportAngle,
-  supportsEnabled,
-  supportPillars,
-  clipEnabled,
-  clipHeightMm,
-  autoRotate,
-  cameraResetNonce,
-  onAnalysis,
-  onOrientationCandidates,
-  onLoadError,
-}: Props) {
+export type PrintSimulatorHandle = {
+  captureSnapshot: () => string | null;
+};
+
+const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintSimulator3D(
+  {
+    file,
+    parametricGeometry,
+    scalePct,
+    unitMultiplier,
+    rotation,
+    materialId,
+    filamentHex,
+    wireframe,
+    showOverhangs,
+    supportAngle,
+    supportsEnabled,
+    supportPillars,
+    clipEnabled,
+    clipHeightMm,
+    autoRotate,
+    cameraResetNonce,
+    onAnalysis,
+    onOrientationCandidates,
+    onLoadError,
+  },
+  ref
+) {
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const pivotRef = useRef<THREE.Group | null>(null);
   const loadedModelRef = useRef<THREE.Object3D | null>(null);
@@ -233,6 +241,7 @@ export default function PrintSimulator3D({
     renderer.setSize(host.clientWidth, host.clientHeight);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.localClippingEnabled = true;
+    rendererRef.current = renderer;
     host.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -627,5 +636,22 @@ export default function PrintSimulator3D({
     }
   }, [cameraResetNonce]);
 
+  useImperativeHandle(ref, () => ({
+    captureSnapshot: () => {
+      const renderer = rendererRef.current;
+      const scene = sceneRef.current;
+      const camera = cameraRef.current;
+      if (!renderer || !scene || !camera) return null;
+      try {
+        renderer.render(scene, camera);
+        return renderer.domElement.toDataURL("image/png");
+      } catch {
+        return null;
+      }
+    },
+  }));
+
   return <div ref={hostRef} className="viewer-canvas" />;
-}
+});
+
+export default PrintSimulator3D;

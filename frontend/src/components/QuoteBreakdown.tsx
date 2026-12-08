@@ -55,6 +55,9 @@ type Props = {
   onScaleToFit: () => void;
   onApplyUnitMultiplier: (multiplier: number) => void;
   onAddSavedQuote: () => void;
+  onOpenPdfQuote: () => void;
+  onShareLink: () => void;
+  shareStatus?: string | null;
   onRemoveSavedQuote: (id: string) => void;
   onClearSavedQuotes: () => void;
 };
@@ -75,6 +78,9 @@ export default function QuoteBreakdown({
   onScaleToFit,
   onApplyUnitMultiplier,
   onAddSavedQuote,
+  onOpenPdfQuote,
+  onShareLink,
+  shareStatus,
   onRemoveSavedQuote,
   onClearSavedQuotes,
 }: Props) {
@@ -143,9 +149,20 @@ export default function QuoteBreakdown({
               {
                 key: "delivery",
                 label: t.segDelivery,
-                value: quote.deliveryCost * markupFactor,
-                pct: ((quote.deliveryCost * markupFactor) / totalSafe) * 100,
+                value: quote.deliveryCost,
+                pct: (quote.deliveryCost / totalSafe) * 100,
                 color: "#69b3ff",
+              },
+            ]
+          : []),
+        ...(quote.taxAmount > 0
+          ? [
+              {
+                key: "tax",
+                label: t.taxVatLabel,
+                value: quote.taxAmount,
+                pct: (quote.taxAmount / totalSafe) * 100,
+                color: "#f59e0b",
               },
             ]
           : []),
@@ -180,6 +197,17 @@ export default function QuoteBreakdown({
                 value: quote.deliveryCost,
                 pct: (quote.deliveryCost / totalSafe) * 100,
                 color: "#69b3ff",
+              },
+            ]
+          : []),
+        ...(quote.taxAmount > 0
+          ? [
+              {
+                key: "tax",
+                label: t.taxVatLabel,
+                value: quote.taxAmount,
+                pct: (quote.taxAmount / totalSafe) * 100,
+                color: "#f59e0b",
               },
             ]
           : []),
@@ -357,6 +385,12 @@ export default function QuoteBreakdown({
               <h3>{isCustomer ? t.breakdownCustomerTitle : t.breakdownTitle}</h3>
             </div>
             <div className="quote-actions">
+              <button type="button" className="ghost-btn accent" onClick={onOpenPdfQuote}>
+                {t.openPdfQuote}
+              </button>
+              <button type="button" className="ghost-btn" onClick={onShareLink}>
+                {shareStatus || t.copyShareLink}
+              </button>
               <button type="button" className="ghost-btn" onClick={onAddSavedQuote}>
                 {t.addQuoteBtn}
               </button>
@@ -406,14 +440,36 @@ export default function QuoteBreakdown({
                   </span>
                   <b dir="ltr">{formatMoney(quote.machineCost * markupFactor, currency)}</b>
                 </div>
+                {quote.batchDiscount > 0 && (
+                  <div className="discount-row">
+                    <span>
+                      {t.batchDiscountLabel} (<span dir="ltr">-{quote.batchDiscountPct}%</span>)
+                    </span>
+                    <b dir="ltr">-{formatMoney(quote.batchDiscount * markupFactor, currency)}</b>
+                  </div>
+                )}
                 <div>
                   <span>{t.rowLabor}</span>
                   <b dir="ltr">{formatMoney(quote.laborCost * markupFactor, currency)}</b>
                 </div>
+                {quote.minOrderApplied && (
+                  <div className="floor-row">
+                    <span>{t.minOrderFloorLabel}</span>
+                    <b dir="ltr">{formatMoney(quote.minOrderFee, currency)}</b>
+                  </div>
+                )}
                 {quote.deliveryCost > 0 && (
                   <div>
                     <span>{t.rowDelivery}</span>
-                    <b dir="ltr">{formatMoney(quote.deliveryCost * markupFactor, currency)}</b>
+                    <b dir="ltr">{formatMoney(quote.deliveryCost, currency)}</b>
+                  </div>
+                )}
+                {quote.taxAmount > 0 && (
+                  <div>
+                    <span>
+                      {t.taxVatLabel} (<span dir="ltr">{quote.taxRatePct}%</span>)
+                    </span>
+                    <b dir="ltr">{formatMoney(quote.taxAmount, currency)}</b>
                   </div>
                 )}
               </>
@@ -431,16 +487,26 @@ export default function QuoteBreakdown({
                   </span>
                   <b dir="ltr">{formatMoney(quote.machineCost, currency)}</b>
                 </div>
+                {quote.batchDiscount > 0 && (
+                  <div className="discount-row">
+                    <span>
+                      {t.batchDiscountLabel} (<span dir="ltr">-{quote.batchDiscountPct}%</span>)
+                    </span>
+                    <b dir="ltr">-{formatMoney(quote.batchDiscount, currency)}</b>
+                  </div>
+                )}
+                {quote.riskAllowance > 0 && (
+                  <div>
+                    <span>
+                      {t.riskAllowanceLabel} (<span dir="ltr">{quote.failureRiskPct}%</span>)
+                    </span>
+                    <b dir="ltr">{formatMoney(quote.riskAllowance, currency)}</b>
+                  </div>
+                )}
                 <div>
                   <span>{t.rowLabor}</span>
                   <b dir="ltr">{formatMoney(quote.laborCost, currency)}</b>
                 </div>
-                {quote.deliveryCost > 0 && (
-                  <div>
-                    <span>{t.rowDelivery}</span>
-                    <b dir="ltr">{formatMoney(quote.deliveryCost, currency)}</b>
-                  </div>
-                )}
                 <div className="subtotal-row">
                   <span>{t.rowBase}</span>
                   <b dir="ltr">{formatMoney(quote.baseCost, currency)}</b>
@@ -451,6 +517,26 @@ export default function QuoteBreakdown({
                   </span>
                   <b dir="ltr">{formatMoney(quote.markupAmount, currency)}</b>
                 </div>
+                {quote.minOrderApplied && (
+                  <div className="floor-row">
+                    <span>{t.minOrderFloorLabel}</span>
+                    <b dir="ltr">{formatMoney(quote.minOrderFee, currency)}</b>
+                  </div>
+                )}
+                {quote.deliveryCost > 0 && (
+                  <div>
+                    <span>{t.rowDelivery}</span>
+                    <b dir="ltr">{formatMoney(quote.deliveryCost, currency)}</b>
+                  </div>
+                )}
+                {quote.taxAmount > 0 && (
+                  <div>
+                    <span>
+                      {t.taxVatLabel} (<span dir="ltr">{quote.taxRatePct}%</span>)
+                    </span>
+                    <b dir="ltr">{formatMoney(quote.taxAmount, currency)}</b>
+                  </div>
+                )}
               </>
             )}
             <div className="total-row">

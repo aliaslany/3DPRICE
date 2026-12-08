@@ -13,7 +13,15 @@ import QuoteBreakdown, {
   AutoOrientSuggestion,
   SavedQuoteItem,
 } from "./components/QuoteBreakdown";
+import QuoteSheetModal from "./components/QuoteSheetModal";
 import SampleCatalogSection from "./components/SampleCatalogSection";
+import type { PrintSimulatorHandle } from "./components/PrintSimulator3D";
+import {
+  computeFileSha256,
+  publishShareableQuote,
+  resolveSharedQuoteFromUrl,
+  SharedQuoteDocument,
+} from "./utils/quoteShare";
 import {
   BUILD_VOLUME_MM,
   CURRENCIES,
@@ -91,6 +99,9 @@ type PersistedPrefs = {
   deliveryEnabled: boolean;
   markup: number;
   quantity: number;
+  minOrderFee: number;
+  failureRiskPct: number;
+  taxRatePct: number;
 };
 
 function loadInitialLang(): Lang {
@@ -122,6 +133,9 @@ function loadInitialPrefs(): PersistedPrefs {
     deliveryEnabled: false,
     markup: SHOP_TIERS.standard.defaultMarkup,
     quantity: 1,
+    minOrderFee: defaultCurr.minOrderFee,
+    failureRiskPct: 5,
+    taxRatePct: 0,
   };
   try {
     const raw = localStorage.getItem(LS_PREFS_KEY);
@@ -223,8 +237,11 @@ export default function App() {
   const [deliveryEnabled, setDeliveryEnabled] = useState<boolean>(initialPrefs.deliveryEnabled);
   const [markup, setMarkup] = useState<number>(initialPrefs.markup);
   const [quantity, setQuantity] = useState<number>(initialPrefs.quantity);
+  const [minOrderFee, setMinOrderFee] = useState<number>(initialPrefs.minOrderFee);
+  const [failureRiskPct, setFailureRiskPct] = useState<number>(initialPrefs.failureRiskPct);
+  const [taxRatePct, setTaxRatePct] = useState<number>(initialPrefs.taxRatePct);
 
-  // Analysis, Auto-Orient & Backend slicing state
+  // Analysis, Auto-Orient & Commercial Quote state
   const [analysis, setAnalysis] = useState<GeometryAnalysis | null>(null);
   const [orientationCandidates, setOrientationCandidates] = useState<OrientationCandidate[]>([]);
   const [backendOverride, setBackendOverride] = useState<BackendOverride | null>(null);
@@ -233,9 +250,13 @@ export default function App() {
   const [slicingBusy, setSlicingBusy] = useState<boolean>(false);
   const [apiStatusNote, setApiStatusNote] = useState<string | null>(null);
   const [savedQuotes, setSavedQuotes] = useState<SavedQuoteItem[]>(loadInitialBasket);
+  const [activeModelSha256, setActiveModelSha256] = useState<string | null>(null);
+  const [activeQuoteSheet, setActiveQuoteSheet] = useState<SharedQuoteDocument | null>(null);
+  const [shareStatus, setShareStatus] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
+  const simulatorRef = useRef<PrintSimulatorHandle>(null);
 
   const currency = CURRENCIES[currencyCode];
   const filamentHex =
@@ -273,6 +294,9 @@ export default function App() {
       deliveryEnabled,
       markup,
       quantity,
+      minOrderFee,
+      failureRiskPct,
+      taxRatePct,
     };
     try {
       localStorage.setItem(LS_PREFS_KEY, JSON.stringify(payload));
@@ -296,6 +320,9 @@ export default function App() {
     deliveryEnabled,
     markup,
     quantity,
+    minOrderFee,
+    failureRiskPct,
+    taxRatePct,
   ]);
 
   // Persist saved quote basket
@@ -306,6 +333,34 @@ export default function App() {
       // ignore
     }
   }, [savedQuotes]);
+
+  // Compute SHA-256 fingerprint for active uploaded/sample file & resolve shared URL quote
+  useEffect(() => {
+    if (!activeFile || objectMode === "parametric") {
+      setActiveModelSha256(null);
+      return;
+    }
+    let cancelled = false;
+    computeFileSha256(activeFile).then((hash) => {
+      if (!cancelled) setActiveModelSha256(hash);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeFile, objectMode]);
+
+  useEffect(() => {
+    let cancelled = false;
+    resolveSharedQuoteFromUrl(apiEndpoint).then((doc) => {
+      if (!cancelled && doc) {
+        setActiveQuoteSheet(doc);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Build parametric BufferGeometry when in parametric mode
   const parametricGeometry = useMemo(() => {
@@ -386,6 +441,7 @@ export default function App() {
       setMachinePerHour(roundVal(curr.machinePerHour * tier.machineMultiplier));
       setLabor(roundVal(curr.labor * tier.laborMultiplier));
       setDelivery(roundVal(curr.delivery));
+      setMinOrderFee(roundVal(curr.minOrderFee));
       setMarkup(tier.defaultMarkup);
     },
     []
@@ -432,8 +488,22 @@ export default function App() {
       deliveryEnabled,
       markup,
       quantity,
+      minOrderFee,
+      failureRiskPct,
+      taxRatePct,
     }),
-    [filamentPerKg, machinePerHour, labor, delivery, deliveryEnabled, markup, quantity]
+    [
+      filamentPerKg,
+      machinePerHour,
+      labor,
+      delivery,
+      deliveryEnabled,
+      markup,
+      quantity,
+      minOrderFee,
+      failureRiskPct,
+      taxRatePct,
+    ]
   );
 
   const estimate: SimulationEstimate | null = useMemo(() => {
@@ -610,6 +680,12 @@ export default function App() {
     form.append("walls", String(walls));
     form.append("supports", String(supports));
     form.append("supportAngle", String(supportAngle));
+    form.append("currency", currencyCode);
+    form.append("tier", shopTierId);
+    form.append("quantity", String(quantity));
+    form.append("deliveryEnabled", String(deliveryEnabled));
+    form.append("taxRatePct", String(taxRatePct));
+    form.append("failureRiskPct", String(failureRiskPct));
     form.append("filamentPerKg", String(filamentPerKg));
     form.append("machinePerHour", String(machinePerHour));
     form.append("labor", String(labor));
@@ -654,6 +730,97 @@ export default function App() {
         total: estimate.quote.total,
       },
     ]);
+  };
+
+  const buildQuoteDocument = useCallback(
+    (includeSnapshot: boolean): SharedQuoteDocument | null => {
+      if (!estimate) return null;
+      const randomHex = Array.from(crypto.getRandomValues(new Uint8Array(4)))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("")
+        .toUpperCase();
+      return {
+        id: `Q-${randomHex}`,
+        createdAt: new Date().toISOString(),
+        lang,
+        currency: currencyCode,
+        shopTierId,
+        modelName: activeModelName,
+        modelSha256: activeModelSha256,
+        dimsMm: estimate.dims,
+        volumeCm3: estimate.volumeCm3,
+        weightG: estimate.weightG,
+        modelWeightG: estimate.modelWeightG,
+        supportWeightG: estimate.supportWeightG,
+        layers: estimate.layers,
+        printTimeSec: estimate.printTimeSec,
+        material,
+        layerHeight,
+        infill,
+        walls,
+        supports,
+        supportAngle,
+        quantity,
+        materialCost: estimate.quote.materialCost,
+        machineCost: estimate.quote.machineCost,
+        batchDiscountPct: estimate.quote.batchDiscountPct,
+        batchDiscount: estimate.quote.batchDiscount,
+        riskAllowance: estimate.quote.riskAllowance,
+        laborCost: estimate.quote.laborCost,
+        deliveryCost: estimate.quote.deliveryCost,
+        markupPct: markup,
+        markupAmount: estimate.quote.markupAmount,
+        minOrderApplied: estimate.quote.minOrderApplied,
+        minOrderFee: estimate.quote.minOrderFee,
+        taxRatePct: estimate.quote.taxRatePct,
+        taxAmount: estimate.quote.taxAmount,
+        unitPrice: estimate.quote.unitPrice,
+        total: estimate.quote.total,
+        basket: savedQuotes,
+        snapshotDataUrl: includeSnapshot
+          ? simulatorRef.current?.captureSnapshot() || null
+          : null,
+        source: estimate.source,
+      };
+    },
+    [
+      estimate,
+      lang,
+      currencyCode,
+      shopTierId,
+      activeModelName,
+      activeModelSha256,
+      material,
+      layerHeight,
+      infill,
+      walls,
+      supports,
+      supportAngle,
+      quantity,
+      markup,
+      savedQuotes,
+    ]
+  );
+
+  const openPdfQuoteSheet = () => {
+    const doc = buildQuoteDocument(true);
+    if (doc) setActiveQuoteSheet(doc);
+  };
+
+  const handleShareCurrentQuote = async () => {
+    const doc = buildQuoteDocument(false);
+    if (!doc) return;
+    setShareStatus("...");
+    try {
+      const res = await publishShareableQuote(doc, apiEndpoint);
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(res.shareUrl);
+      }
+      setShareStatus(res.persistedOnEdge ? `${res.id} ✓` : t.copied);
+    } catch {
+      setShareStatus(t.copied);
+    }
+    setTimeout(() => setShareStatus(null), 2200);
   };
 
   const handleScaleToFit = () => {
@@ -1109,6 +1276,7 @@ export default function App() {
               fallback={<div className="stage-loading">{t.loadingGeom}</div>}
             >
               <PrintSimulator3D
+                ref={simulatorRef}
                 file={objectMode === "parametric" ? null : activeFile}
                 parametricGeometry={parametricGeometry}
                 scalePct={scalePct}
@@ -1594,17 +1762,63 @@ export default function App() {
             )}
 
             {viewMode === "operator" && (
-              <label>
-                {t.markupField} <output dir="ltr">{markup}%</output>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={markup}
-                  onChange={(e) => setMarkup(+e.target.value)}
-                />
-              </label>
+              <>
+                <div className="two-col">
+                  <label>
+                    {t.minOrderFeeField}
+                    <input
+                      type="number"
+                      dir="ltr"
+                      min={0}
+                      step={currency.decimals === 0 ? 10000 : 1}
+                      value={minOrderFee}
+                      onChange={(e) =>
+                        setMinOrderFee(Math.max(0, +e.target.value || 0))
+                      }
+                    />
+                  </label>
+                  <label>
+                    {t.failureRiskField}
+                    <input
+                      type="number"
+                      dir="ltr"
+                      min={0}
+                      max={50}
+                      step={1}
+                      value={failureRiskPct}
+                      onChange={(e) =>
+                        setFailureRiskPct(
+                          Math.max(0, Math.min(50, +e.target.value || 0))
+                        )
+                      }
+                    />
+                  </label>
+                </div>
+
+                <label>
+                  {t.markupField} <output dir="ltr">{markup}%</output>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={markup}
+                    onChange={(e) => setMarkup(+e.target.value)}
+                  />
+                </label>
+              </>
             )}
+
+            <label>
+              {t.taxVatField} <output dir="ltr">{taxRatePct}%</output>
+              <input
+                type="range"
+                min={0}
+                max={25}
+                step={1}
+                value={taxRatePct}
+                onChange={(e) => setTaxRatePct(+e.target.value)}
+              />
+            </label>
 
             <button
               type="button"
@@ -1694,6 +1908,9 @@ export default function App() {
           onScaleToFit={handleScaleToFit}
           onApplyUnitMultiplier={(mult) => setUnitMultiplier(mult)}
           onAddSavedQuote={addCurrentToSavedQuotes}
+          onOpenPdfQuote={openPdfQuoteSheet}
+          onShareLink={handleShareCurrentQuote}
+          shareStatus={shareStatus}
           onRemoveSavedQuote={(id) =>
             setSavedQuotes((prev) => prev.filter((item) => item.id !== id))
           }
@@ -1803,6 +2020,16 @@ export default function App() {
           </a>
         </div>
       </footer>
+
+      {activeQuoteSheet && (
+        <QuoteSheetModal
+          lang={lang}
+          doc={activeQuoteSheet}
+          apiBase={apiEndpoint}
+          viewMode={viewMode}
+          onClose={() => setActiveQuoteSheet(null)}
+        />
+      )}
     </div>
   );
 }

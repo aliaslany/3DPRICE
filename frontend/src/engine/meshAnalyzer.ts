@@ -56,6 +56,9 @@ export type CostConfig = {
   deliveryEnabled: boolean;
   markup: number;
   quantity: number;
+  minOrderFee?: number;
+  failureRiskPct?: number;
+  taxRatePct?: number;
 };
 
 export type QuoteBreakdown = {
@@ -63,10 +66,18 @@ export type QuoteBreakdown = {
   unitMachineCost: number;
   materialCost: number;
   machineCost: number;
+  batchDiscountPct: number;
+  batchDiscount: number;
+  failureRiskPct: number;
+  riskAllowance: number;
   laborCost: number;
   deliveryCost: number;
   baseCost: number;
   markupAmount: number;
+  minOrderFee: number;
+  minOrderApplied: boolean;
+  taxRatePct: number;
+  taxAmount: number;
   total: number;
   unitPrice: number;
 };
@@ -319,11 +330,27 @@ export function computeQuoteFromMetrics(
   const unitMachineCost = (printTimeSec / 3600) * Math.max(0, cost.machinePerHour);
   const materialCost = unitMaterialCost * qty;
   const machineCost = unitMachineCost * qty;
+
+  const batchDiscountPct = qty >= 25 ? 15 : qty >= 10 ? 10 : qty >= 5 ? 5 : 0;
+  const batchDiscount = (materialCost + machineCost) * (batchDiscountPct / 100);
+  const failureRiskPct = Math.max(0, Math.min(50, cost.failureRiskPct ?? 0));
+  const riskAllowance =
+    (materialCost + machineCost - batchDiscount) * (failureRiskPct / 100);
+
   const laborCost = Math.max(0, cost.labor);
-  const deliveryCost = cost.deliveryEnabled ? Math.max(0, cost.delivery) : 0;
-  const baseCost = materialCost + machineCost + laborCost + deliveryCost;
+  const baseCost =
+    materialCost + machineCost - batchDiscount + riskAllowance + laborCost;
   const markupAmount = baseCost * (Math.max(0, cost.markup) / 100);
-  const total = baseCost + markupAmount;
+  const minOrderFee = Math.max(0, cost.minOrderFee ?? 0);
+  const preDeliveryRaw = baseCost + markupAmount;
+  const minOrderApplied = minOrderFee > 0 && preDeliveryRaw < minOrderFee;
+  const preDelivery = minOrderApplied ? minOrderFee : preDeliveryRaw;
+
+  const deliveryCost = cost.deliveryEnabled ? Math.max(0, cost.delivery) : 0;
+  const preTaxTotal = preDelivery + deliveryCost;
+  const taxRatePct = Math.max(0, Math.min(40, cost.taxRatePct ?? 0));
+  const taxAmount = preTaxTotal * (taxRatePct / 100);
+  const total = preTaxTotal + taxAmount;
   const unitPrice = total / qty;
 
   return {
@@ -331,10 +358,18 @@ export function computeQuoteFromMetrics(
     unitMachineCost,
     materialCost,
     machineCost,
+    batchDiscountPct,
+    batchDiscount,
+    failureRiskPct,
+    riskAllowance,
     laborCost,
     deliveryCost,
     baseCost,
     markupAmount,
+    minOrderFee,
+    minOrderApplied,
+    taxRatePct,
+    taxAmount,
     total,
     unitPrice,
   };

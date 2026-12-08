@@ -35,9 +35,10 @@ The repository contains a Cloudflare Worker that:
 
 - serves the compiled Vite SPA as static assets
 - provides SPA fallback routing
-- proxies `/api/*` to the private/production FastAPI origin
+- optionally persists shareable quotes in **Cloudflare D1** (`/api/quotes`) and deduplicates 3D models by SHA-256 in **Cloudflare R2** (`/api/models/dedup`)
+- proxies `/api/slice` and `/health` to the private/production FastAPI origin
 - keeps browser requests same-origin, avoiding frontend CORS complexity
-- can sit behind a custom domain and Cloudflare TLS/CDN
+- enables Workers logs & traces via `cloudflare/wrangler.jsonc`
 
 Deployment is automated by `.github/workflows/deploy-cloudflare.yml`.
 
@@ -153,10 +154,11 @@ The commercial experience is deliberately centered on the pricing workflow rathe
 
 ### Next
 
-- [ ] Slice / layer visualization
-- [ ] Quote history
-- [ ] PDF quotations
-- [ ] Customer records
+- [x] Slice / layer visualization
+- [x] Quote history & persisted basket
+- [x] PDF quotations & shareable links
+- [x] Server-authoritative FastAPI pricing & upload validation
+- [ ] Customer accounts
 - [ ] Orders
 - [ ] Payments
 - [ ] Production queue
@@ -166,17 +168,16 @@ The commercial experience is deliberately centered on the pricing workflow rathe
 ## Pricing model
 
 ```text
-material cost
-     +
-machine cost
-     +
-labor
-     +
-delivery (when enabled)
+material cost + machine cost
+     - batch discount (qty >= 5)
+     + failure risk allowance
+     + labor
      ↓
 base production cost
      ↓
-profit markup
+profit markup (floored by minimum order fee)
+     + delivery (when enabled)
+     + tax / VAT (%)
      ↓
 customer price
 ```

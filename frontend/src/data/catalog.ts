@@ -16,6 +16,7 @@ export type CurrencyPreset = {
   machinePerHour: number;
   labor: number;
   delivery: number;
+  minOrderFee: number;
 };
 
 export const CURRENCIES: Record<CurrencyCode, CurrencyPreset> = {
@@ -31,6 +32,7 @@ export const CURRENCIES: Record<CurrencyCode, CurrencyPreset> = {
     machinePerHour: 4.5,
     labor: 5.5,
     delivery: 8.5,
+    minOrderFee: 12,
   },
   EUR: {
     code: "EUR",
@@ -44,6 +46,7 @@ export const CURRENCIES: Record<CurrencyCode, CurrencyPreset> = {
     machinePerHour: 4.2,
     labor: 5.0,
     delivery: 7.9,
+    minOrderFee: 11,
   },
   GBP: {
     code: "GBP",
@@ -57,6 +60,7 @@ export const CURRENCIES: Record<CurrencyCode, CurrencyPreset> = {
     machinePerHour: 3.6,
     labor: 4.5,
     delivery: 6.5,
+    minOrderFee: 9.5,
   },
   IRR: {
     code: "IRR",
@@ -66,11 +70,12 @@ export const CURRENCIES: Record<CurrencyCode, CurrencyPreset> = {
     locale: "en-US",
     decimals: 0,
     usdRate: 62000,
-    // Matches the defaults in backend/app/main.py
+    // Matches the defaults in backend/app/pricing.py
     filamentPerKg: { PLA: 900000, PETG: 1100000, ABS: 1050000, TPU: 1450000 },
     machinePerHour: 65000,
     labor: 150000,
     delivery: 120000,
+    minOrderFee: 250000,
   },
   CAD: {
     code: "CAD",
@@ -84,6 +89,7 @@ export const CURRENCIES: Record<CurrencyCode, CurrencyPreset> = {
     machinePerHour: 6.2,
     labor: 7.5,
     delivery: 11.5,
+    minOrderFee: 16,
   },
   AED: {
     code: "AED",
@@ -97,6 +103,7 @@ export const CURRENCIES: Record<CurrencyCode, CurrencyPreset> = {
     machinePerHour: 17,
     labor: 20,
     delivery: 30,
+    minOrderFee: 45,
   },
   TRY: {
     code: "TRY",
@@ -110,6 +117,7 @@ export const CURRENCIES: Record<CurrencyCode, CurrencyPreset> = {
     machinePerHour: 155,
     labor: 190,
     delivery: 180,
+    minOrderFee: 420,
   },
   JPY: {
     code: "JPY",
@@ -123,6 +131,7 @@ export const CURRENCIES: Record<CurrencyCode, CurrencyPreset> = {
     machinePerHour: 690,
     labor: 850,
     delivery: 1100,
+    minOrderFee: 1800,
   },
 };
 

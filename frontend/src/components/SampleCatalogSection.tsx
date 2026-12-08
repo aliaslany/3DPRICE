@@ -70,6 +70,9 @@ export default function SampleCatalogSection({
           deliveryEnabled: costConfig.deliveryEnabled,
           markup: costConfig.markup,
           quantity: matrixQty,
+          minOrderFee: preset.minOrderFee,
+          failureRiskPct: costConfig.failureRiskPct,
+          taxRatePct: costConfig.taxRatePct,
         });
         return { code, preset, total: est.quote.total, unit: est.quote.unitPrice };
       });
