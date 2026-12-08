@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  BUILD_VOLUME_MM,
   CurrencyPreset,
   formatDuration,
   formatMoney,
@@ -9,8 +10,10 @@ import {
   estimatePrintFromGeometry,
   GeometryAnalysis,
   PrintConfig,
+  RotationSteps,
   SimulationEstimate,
 } from "../engine/meshAnalyzer";
+import { Lang, UI_COPY } from "../i18n/translations";
 
 export type SavedQuoteItem = {
   id: string;
@@ -27,44 +30,70 @@ export type SavedQuoteItem = {
   total: number;
 };
 
+export type AutoOrientSuggestion = {
+  rotation: RotationSteps;
+  newTotal: number;
+  savings: number;
+  savingsPct: number;
+  weightSavedG: number;
+  fixesBedFit: boolean;
+};
+
 type Props = {
+  lang: Lang;
+  viewMode: "customer" | "operator";
   modelName: string;
   analysis: GeometryAnalysis | null;
   estimate: SimulationEstimate | null;
+  autoOrient: AutoOrientSuggestion | null;
   printConfig: PrintConfig;
   costConfig: CostConfig;
   currency: CurrencyPreset;
   savedQuotes: SavedQuoteItem[];
   onApplyQualityPreset: (layerHeight: number, infill: number, walls: number) => void;
+  onApplyAutoOrient: (rotation: RotationSteps) => void;
+  onScaleToFit: () => void;
+  onApplyUnitMultiplier: (multiplier: number) => void;
   onAddSavedQuote: () => void;
   onRemoveSavedQuote: (id: string) => void;
   onClearSavedQuotes: () => void;
 };
 
-const QUALITY_TIERS = [
-  { id: "draft", label: "Draft Prototype", layerHeight: 0.28, infill: 15, walls: 2 },
-  { id: "standard", label: "Standard Production", layerHeight: 0.2, infill: 20, walls: 3 },
-  { id: "fine", label: "Fine Surface Detail", layerHeight: 0.12, infill: 30, walls: 4 },
-];
-
 export default function QuoteBreakdown({
+  lang,
+  viewMode,
   modelName,
   analysis,
   estimate,
+  autoOrient,
   printConfig,
   costConfig,
   currency,
   savedQuotes,
   onApplyQualityPreset,
+  onApplyAutoOrient,
+  onScaleToFit,
+  onApplyUnitMultiplier,
   onAddSavedQuote,
   onRemoveSavedQuote,
   onClearSavedQuotes,
 }: Props) {
   const [copied, setCopied] = useState(false);
+  const t = UI_COPY[lang];
+  const isCustomer = viewMode === "customer";
+
+  const qualityTiers = useMemo(
+    () => [
+      { id: "draft", label: t.tierDraft, layerHeight: 0.28, infill: 15, walls: 2 },
+      { id: "standard", label: t.tierStandard, layerHeight: 0.2, infill: 20, walls: 3 },
+      { id: "fine", label: t.tierFine, layerHeight: 0.12, infill: 30, walls: 4 },
+    ],
+    [t]
+  );
 
   const tierEstimates = useMemo(() => {
     if (!analysis || analysis.triangles === 0) return [];
-    return QUALITY_TIERS.map((tier) => {
+    return qualityTiers.map((tier) => {
       const est = estimatePrintFromGeometry(
         analysis,
         {
@@ -77,79 +106,108 @@ export default function QuoteBreakdown({
       );
       return { tier, est };
     });
-  }, [analysis, printConfig, costConfig]);
+  }, [analysis, printConfig, costConfig, qualityTiers]);
 
   if (!estimate) return null;
 
-  const { quote } = estimate;
+  const { quote, flags } = estimate;
   const totalSafe = Math.max(quote.total, 1e-9);
-  const segments = [
-    {
-      key: "material",
-      label: "Material",
-      value: quote.materialCost,
-      pct: (quote.materialCost / totalSafe) * 100,
-      color: "#aaa0ff",
-    },
-    {
-      key: "machine",
-      label: "Machine Time",
-      value: quote.machineCost,
-      pct: (quote.machineCost / totalSafe) * 100,
-      color: "#6ce5c1",
-    },
-    {
-      key: "labor",
-      label: "Setup & Labor",
-      value: quote.laborCost,
-      pct: (quote.laborCost / totalSafe) * 100,
-      color: "#f2b866",
-    },
-    ...(quote.deliveryCost > 0
-      ? [
-          {
-            key: "delivery",
-            label: "Delivery",
-            value: quote.deliveryCost,
-            pct: (quote.deliveryCost / totalSafe) * 100,
-            color: "#69b3ff",
-          },
-        ]
-      : []),
-    {
-      key: "markup",
-      label: `Margin (${costConfig.markup}%)`,
-      value: quote.markupAmount,
-      pct: (quote.markupAmount / totalSafe) * 100,
-      color: "#d77cf7",
-    },
-  ];
+  const markupFactor = 1 + Math.max(0, costConfig.markup) / 100;
+
+  // In Customer View, fold profit margin proportionally into buyer-facing lines
+  const segments = isCustomer
+    ? [
+        {
+          key: "material",
+          label: t.segMaterial,
+          value: quote.materialCost * markupFactor,
+          pct: ((quote.materialCost * markupFactor) / totalSafe) * 100,
+          color: "#aaa0ff",
+        },
+        {
+          key: "machine",
+          label: t.segManufacturing,
+          value: quote.machineCost * markupFactor,
+          pct: ((quote.machineCost * markupFactor) / totalSafe) * 100,
+          color: "#6ce5c1",
+        },
+        {
+          key: "labor",
+          label: t.segLabor,
+          value: quote.laborCost * markupFactor,
+          pct: ((quote.laborCost * markupFactor) / totalSafe) * 100,
+          color: "#f2b866",
+        },
+        ...(quote.deliveryCost > 0
+          ? [
+              {
+                key: "delivery",
+                label: t.segDelivery,
+                value: quote.deliveryCost * markupFactor,
+                pct: ((quote.deliveryCost * markupFactor) / totalSafe) * 100,
+                color: "#69b3ff",
+              },
+            ]
+          : []),
+      ]
+    : [
+        {
+          key: "material",
+          label: t.segMaterial,
+          value: quote.materialCost,
+          pct: (quote.materialCost / totalSafe) * 100,
+          color: "#aaa0ff",
+        },
+        {
+          key: "machine",
+          label: t.segMachine,
+          value: quote.machineCost,
+          pct: (quote.machineCost / totalSafe) * 100,
+          color: "#6ce5c1",
+        },
+        {
+          key: "labor",
+          label: t.segLabor,
+          value: quote.laborCost,
+          pct: (quote.laborCost / totalSafe) * 100,
+          color: "#f2b866",
+        },
+        ...(quote.deliveryCost > 0
+          ? [
+              {
+                key: "delivery",
+                label: t.segDelivery,
+                value: quote.deliveryCost,
+                pct: (quote.deliveryCost / totalSafe) * 100,
+                color: "#69b3ff",
+              },
+            ]
+          : []),
+        {
+          key: "markup",
+          label: `${t.segMargin} (${costConfig.markup}%)`,
+          value: quote.markupAmount,
+          pct: (quote.markupAmount / totalSafe) * 100,
+          color: "#d77cf7",
+        },
+      ];
 
   const copySummary = async () => {
     const lines = [
-      `3DPRICE / PrintCost Quote Summary`,
-      `Model: ${modelName}`,
-      `Dimensions: ${estimate.dims.x.toFixed(1)} × ${estimate.dims.y.toFixed(1)} × ${estimate.dims.z.toFixed(1)} mm (${estimate.volumeCm3.toFixed(2)} cm³)`,
-      `Settings: ${printConfig.material} · ${printConfig.layerHeight.toFixed(2)}mm layer · ${printConfig.infill}% infill · ${printConfig.walls} walls · Supports ${printConfig.supports ? `ON (${printConfig.supportAngle}°)` : "OFF"}`,
-      `Print Estimate: ${formatDuration(estimate.printTimeSec)} · ${estimate.weightG.toFixed(1)} g (${estimate.modelWeightG.toFixed(1)}g model + ${estimate.supportWeightG.toFixed(1)}g support) · ${estimate.layers} layers`,
-      `Quantity: ×${costConfig.quantity}`,
-      `Breakdown (${currency.code}):`,
-      `  - Material: ${formatMoney(quote.materialCost, currency)}`,
-      `  - Machine Time: ${formatMoney(quote.machineCost, currency)}`,
-      `  - Setup & Labor: ${formatMoney(quote.laborCost, currency)}`,
-      ...(quote.deliveryCost > 0
-        ? [`  - Delivery: ${formatMoney(quote.deliveryCost, currency)}`]
-        : []),
-      `  - Profit Markup (${costConfig.markup}%): ${formatMoney(quote.markupAmount, currency)}`,
-      `Unit Price: ${formatMoney(quote.unitPrice, currency)}`,
-      `Total Quote: ${formatMoney(quote.total, currency)}`,
+      `3DPRICE / PrintCost`,
+      `${modelName}`,
+      `${estimate.dims.x.toFixed(1)} × ${estimate.dims.y.toFixed(1)} × ${estimate.dims.z.toFixed(1)} mm (${estimate.volumeCm3.toFixed(2)} cm³)`,
+      `${printConfig.material} · ${printConfig.layerHeight.toFixed(2)}mm · ${printConfig.infill}% · ${printConfig.walls}w`,
+      `${t.metricTime}: ${formatDuration(estimate.printTimeSec, lang)} · ${estimate.weightG.toFixed(1)} g · ${estimate.layers}L`,
+      `${t.quantityField}: ×${costConfig.quantity}`,
+      `${t.rowTotal} (${currency.code}): ${formatMoney(quote.total, currency)}`,
     ];
     try {
       await navigator.clipboard.writeText(lines.join("\n"));
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // ignore clipboard restrictions
+      // ignore clipboard errors
     }
   };
 
@@ -159,7 +217,7 @@ export default function QuoteBreakdown({
       model: modelName,
       currency: currency.code,
       printConfig,
-      costConfig,
+      ...(isCustomer ? {} : { costConfig }),
       metrics: {
         dimensionsMm: estimate.dims,
         volumeCm3: Number(estimate.volumeCm3.toFixed(3)),
@@ -171,7 +229,9 @@ export default function QuoteBreakdown({
         printTimeSec: estimate.printTimeSec,
         overhangAreaCm2: Number(estimate.overhangAreaCm2.toFixed(2)),
       },
-      quote,
+      quote: isCustomer
+        ? { total: quote.total, unitPrice: quote.unitPrice }
+        : quote,
       savedBasket: savedQuotes,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -191,14 +251,101 @@ export default function QuoteBreakdown({
 
   return (
     <div className="breakdown-wrap">
-      {estimate.warnings.length > 0 && (
+      {autoOrient && (
+        <div className="auto-orient-banner">
+          <div className="auto-orient-copy">
+            <b>{t.autoOrientTag}</b>
+            <span>
+              {lang === "fa"
+                ? autoOrient.fixesBedFit
+                  ? `چرخش به زاویه (${autoOrient.rotation.x * 90}°, ${autoOrient.rotation.y * 90}°, ${autoOrient.rotation.z * 90}°) مدل را در صفحه چاپ جا می‌دهد و هزینه را به ${formatMoney(autoOrient.newTotal, currency)} می‌رساند.`
+                  : `چرخش به زاویه (${autoOrient.rotation.x * 90}°, ${autoOrient.rotation.y * 90}°, ${autoOrient.rotation.z * 90}°) وزن ساپورت را ${autoOrient.weightSavedG.toFixed(1)} گرم کاهش داده و ${formatMoney(autoOrient.savings, currency)} (${autoOrient.savingsPct.toFixed(0)}%) صرفه‌جویی می‌کند.`
+                : autoOrient.fixesBedFit
+                ? `Rotating to (${autoOrient.rotation.x * 90}°, ${autoOrient.rotation.y * 90}°, ${autoOrient.rotation.z * 90}°) fits the build bed and adjusts quote to ${formatMoney(autoOrient.newTotal, currency)}.`
+                : `Rotating to (${autoOrient.rotation.x * 90}°, ${autoOrient.rotation.y * 90}°, ${autoOrient.rotation.z * 90}°) trims ${autoOrient.weightSavedG.toFixed(1)}g of supports and saves ${formatMoney(autoOrient.savings, currency)} (${autoOrient.savingsPct.toFixed(0)}%).`}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="auto-orient-btn"
+            onClick={() => onApplyAutoOrient(autoOrient.rotation)}
+          >
+            {t.autoOrientApply}
+          </button>
+        </div>
+      )}
+
+      {(flags.exceedsBed ||
+        flags.tinyScale ||
+        flags.nonManifold ||
+        flags.unsupportedOverhang) && (
         <div className="warnings-bar">
-          {estimate.warnings.map((w, idx) => (
-            <div key={idx} className="warning-pill">
-              <b>PRINTABILITY NOTICE</b>
-              <span>{w}</span>
+          {flags.exceedsBed && (
+            <div className="warning-pill">
+              <b>{t.printabilityNotice}</b>
+              <span>
+                {lang === "fa"
+                  ? `ابعاد قطعه از فضای چاپ ${BUILD_VOLUME_MM.x} × ${BUILD_VOLUME_MM.y} × ${BUILD_VOLUME_MM.z} میلی‌متر بزرگ‌تر است.`
+                  : `Exceeds ${BUILD_VOLUME_MM.x} × ${BUILD_VOLUME_MM.y} × ${BUILD_VOLUME_MM.z} mm FDM build volume — reduce scale or rotate part.`}
+              </span>
+              <button type="button" className="warn-action-btn" onClick={onScaleToFit}>
+                {t.scaleToFitBtn}
+              </button>
             </div>
-          ))}
+          )}
+          {flags.tinyScale && (
+            <div className="warning-pill">
+              <b>{t.printabilityNotice}</b>
+              <span>
+                {lang === "fa"
+                  ? "ابعاد مدل کمتر از ۴ میلی‌متر است؛ اگر خروجی به سانتی‌متر، اینچ یا متر بوده واحد را تبدیل کنید:"
+                  : "Model is under 4 mm — convert CAD export units if needed:"}
+              </span>
+              <div className="warn-actions">
+                <button
+                  type="button"
+                  className="warn-action-btn"
+                  onClick={() => onApplyUnitMultiplier(10)}
+                >
+                  {t.unitCmBtn}
+                </button>
+                <button
+                  type="button"
+                  className="warn-action-btn"
+                  onClick={() => onApplyUnitMultiplier(25.4)}
+                >
+                  {t.unitInBtn}
+                </button>
+                <button
+                  type="button"
+                  className="warn-action-btn"
+                  onClick={() => onApplyUnitMultiplier(1000)}
+                >
+                  {t.unitMBtn}
+                </button>
+              </div>
+            </div>
+          )}
+          {flags.nonManifold && (
+            <div className="warning-pill">
+              <b>{t.printabilityNotice}</b>
+              <span>
+                {lang === "fa"
+                  ? "مش غیربسته (Non-manifold) شناسایی شد — حجم از پوسته محیطی تخمین زده شد."
+                  : "Open or non-manifold mesh detected — volume estimated from bounding shell."}
+              </span>
+            </div>
+          )}
+          {flags.unsupportedOverhang && (
+            <div className="warning-pill">
+              <b>{t.printabilityNotice}</b>
+              <span>
+                {lang === "fa"
+                  ? `${estimate.overhangAreaCm2.toFixed(1)} سانتی‌متر مربع اورهنگ تندتر از ${printConfig.supportAngle}° با ساپورت خاموش — فعال‌سازی ساپورت یا چرخش قطعه پیشنهاد می‌شود.`
+                  : `${estimate.overhangAreaCm2.toFixed(1)} cm² overhangs exceed ${printConfig.supportAngle}° with supports disabled — consider enabling supports or rotating.`}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -206,18 +353,18 @@ export default function QuoteBreakdown({
         <div className="breakdown-card">
           <div className="card-head">
             <div>
-              <small>TRANSPARENT COST BREAKDOWN</small>
-              <h3>Every number explained</h3>
+              <small>{t.breakdownEyebrow}</small>
+              <h3>{isCustomer ? t.breakdownCustomerTitle : t.breakdownTitle}</h3>
             </div>
             <div className="quote-actions">
               <button type="button" className="ghost-btn" onClick={onAddSavedQuote}>
-                + Add to Quote List
+                {t.addQuoteBtn}
               </button>
               <button type="button" className="ghost-btn" onClick={copySummary}>
-                {copied ? "Copied ✓" : "Copy Quote"}
+                {copied ? t.copied : t.copyQuote}
               </button>
               <button type="button" className="ghost-btn" onClick={downloadJson}>
-                Export JSON
+                {t.exportJson}
               </button>
             </div>
           </div>
@@ -239,49 +386,82 @@ export default function QuoteBreakdown({
             {segments.map((seg) => (
               <span key={seg.key}>
                 <i style={{ backgroundColor: seg.color }} />
-                {seg.label} <b>{seg.pct.toFixed(1)}%</b>
+                {seg.label} <b dir="ltr">{seg.pct.toFixed(1)}%</b>
               </span>
             ))}
           </div>
 
           <div className="receipt-rows">
-            <div>
-              <span>
-                Filament ({estimate.weightG.toFixed(1)} g × {costConfig.quantity} @{" "}
-                {formatMoney(costConfig.filamentPerKg, currency)}/kg)
-              </span>
-              <b>{formatMoney(quote.materialCost, currency)}</b>
-            </div>
-            <div>
-              <span>
-                Machine Time ({formatDuration(estimate.printTimeSec)} × {costConfig.quantity} @{" "}
-                {formatMoney(costConfig.machinePerHour, currency)}/hr)
-              </span>
-              <b>{formatMoney(quote.machineCost, currency)}</b>
-            </div>
-            <div>
-              <span>Setup, slicing &amp; post-processing labor (per order)</span>
-              <b>{formatMoney(quote.laborCost, currency)}</b>
-            </div>
-            {quote.deliveryCost > 0 && (
-              <div>
-                <span>Courier / packaging delivery</span>
-                <b>{formatMoney(quote.deliveryCost, currency)}</b>
-              </div>
+            {isCustomer ? (
+              <>
+                <div>
+                  <span>
+                    {t.segMaterial} (<span dir="ltr">{estimate.weightG.toFixed(1)} g × {costConfig.quantity}</span>)
+                  </span>
+                  <b dir="ltr">{formatMoney(quote.materialCost * markupFactor, currency)}</b>
+                </div>
+                <div>
+                  <span>
+                    {t.segManufacturing} (<span dir="ltr">{formatDuration(estimate.printTimeSec, lang)} × {costConfig.quantity}</span>)
+                  </span>
+                  <b dir="ltr">{formatMoney(quote.machineCost * markupFactor, currency)}</b>
+                </div>
+                <div>
+                  <span>{t.rowLabor}</span>
+                  <b dir="ltr">{formatMoney(quote.laborCost * markupFactor, currency)}</b>
+                </div>
+                {quote.deliveryCost > 0 && (
+                  <div>
+                    <span>{t.rowDelivery}</span>
+                    <b dir="ltr">{formatMoney(quote.deliveryCost * markupFactor, currency)}</b>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div>
+                  <span>
+                    {t.rowFilament} (<span dir="ltr">{estimate.weightG.toFixed(1)} g × {costConfig.quantity} @ {formatMoney(costConfig.filamentPerKg, currency)}/kg</span>)
+                  </span>
+                  <b dir="ltr">{formatMoney(quote.materialCost, currency)}</b>
+                </div>
+                <div>
+                  <span>
+                    {t.rowMachine} (<span dir="ltr">{formatDuration(estimate.printTimeSec, lang)} × {costConfig.quantity} @ {formatMoney(costConfig.machinePerHour, currency)}/hr</span>)
+                  </span>
+                  <b dir="ltr">{formatMoney(quote.machineCost, currency)}</b>
+                </div>
+                <div>
+                  <span>{t.rowLabor}</span>
+                  <b dir="ltr">{formatMoney(quote.laborCost, currency)}</b>
+                </div>
+                {quote.deliveryCost > 0 && (
+                  <div>
+                    <span>{t.rowDelivery}</span>
+                    <b dir="ltr">{formatMoney(quote.deliveryCost, currency)}</b>
+                  </div>
+                )}
+                <div className="subtotal-row">
+                  <span>{t.rowBase}</span>
+                  <b dir="ltr">{formatMoney(quote.baseCost, currency)}</b>
+                </div>
+                <div>
+                  <span>
+                    {t.rowMarkup} (<span dir="ltr">{costConfig.markup}%</span>)
+                  </span>
+                  <b dir="ltr">{formatMoney(quote.markupAmount, currency)}</b>
+                </div>
+              </>
             )}
-            <div className="subtotal-row">
-              <span>Base production cost</span>
-              <b>{formatMoney(quote.baseCost, currency)}</b>
-            </div>
-            <div>
-              <span>Profit margin ({costConfig.markup}%)</span>
-              <b>{formatMoney(quote.markupAmount, currency)}</b>
-            </div>
             <div className="total-row">
               <span>
-                Customer Quote ({costConfig.quantity > 1 ? `${formatMoney(quote.unitPrice, currency)} / unit × ${costConfig.quantity}` : "Single unit"})
+                {t.rowTotal} (
+                {costConfig.quantity > 1
+                  ? `${formatMoney(quote.unitPrice, currency)} ${t.perUnitShort} × ${costConfig.quantity}`
+                  : t.singleUnit}
+                )
               </span>
-              <strong>{formatMoney(quote.total, currency)}</strong>
+              <strong dir="ltr">{formatMoney(quote.total, currency)}</strong>
             </div>
           </div>
         </div>
@@ -289,12 +469,12 @@ export default function QuoteBreakdown({
         <div className="breakdown-card">
           <div className="card-head">
             <div>
-              <small>QUALITY SENSITIVITY</small>
-              <h3>How print settings move the price</h3>
+              <small>{t.sensitivityEyebrow}</small>
+              <h3>{t.sensitivityTitle}</h3>
             </div>
           </div>
           <p className="card-sub">
-            Live recalculation on <b>{modelName}</b> across standard layer profiles. Click any tier to apply.
+            <b>{modelName}</b> — {t.sensitivitySub}
           </p>
 
           <div className="tier-cards">
@@ -314,18 +494,18 @@ export default function QuoteBreakdown({
                 >
                   <div className="tier-top">
                     <b>{tier.label}</b>
-                    <span>
+                    <span dir="ltr">
                       {tier.layerHeight.toFixed(2)} mm · {tier.infill}% · {tier.walls}w
                     </span>
                   </div>
                   <div className="tier-metrics">
-                    <span>{formatDuration(est.printTimeSec)}</span>
-                    <span>{est.weightG.toFixed(1)} g</span>
-                    <span>{est.layers} layers</span>
+                    <span>{formatDuration(est.printTimeSec, lang)}</span>
+                    <span dir="ltr">{est.weightG.toFixed(1)} g</span>
+                    <span dir="ltr">{est.layers} L</span>
                   </div>
                   <div className="tier-price">
-                    <strong>{formatMoney(est.quote.total, currency)}</strong>
-                    <small>{active ? "ACTIVE" : "APPLY →"}</small>
+                    <strong dir="ltr">{formatMoney(est.quote.total, currency)}</strong>
+                    <small>{active ? t.activeBadge : t.applyBadge}</small>
                   </div>
                 </button>
               );
@@ -335,9 +515,11 @@ export default function QuoteBreakdown({
           {savedQuotes.length > 0 && (
             <div className="saved-basket">
               <div className="basket-head">
-                <span>SAVED QUOTE ITEMS ({savedQuotes.length})</span>
+                <span>
+                  {t.savedBasketTitle} ({savedQuotes.length})
+                </span>
                 <button type="button" onClick={onClearSavedQuotes}>
-                  Clear
+                  {t.clearBasket}
                 </button>
               </div>
               <div className="basket-list">
@@ -345,15 +527,16 @@ export default function QuoteBreakdown({
                   <div key={item.id} className="basket-item">
                     <div>
                       <b>
-                        {item.modelName} ×{item.quantity}
+                        {item.modelName} <span dir="ltr">×{item.quantity}</span>
                       </b>
-                      <small>
+                      <small dir="ltr">
                         {item.material} · {item.layerHeight.toFixed(2)}mm ·{" "}
-                        {item.weightG.toFixed(1)}g · {formatDuration(item.printTimeSec)}
+                        {item.weightG.toFixed(1)}g ·{" "}
+                        {formatDuration(item.printTimeSec, lang)}
                       </small>
                     </div>
                     <div className="basket-right">
-                      <span>
+                      <span dir="ltr">
                         {item.currencyCode === currency.code
                           ? formatMoney(item.total, currency)
                           : `${item.total.toLocaleString()} ${item.currencyCode}`}
@@ -371,8 +554,10 @@ export default function QuoteBreakdown({
               </div>
               {basketTotal > 0 && (
                 <div className="basket-total">
-                  <span>{currency.code} Quote Basket Total</span>
-                  <strong>{formatMoney(basketTotal, currency)}</strong>
+                  <span>
+                    {t.basketTotal} ({currency.code})
+                  </span>
+                  <strong dir="ltr">{formatMoney(basketTotal, currency)}</strong>
                 </div>
               )}
             </div>

@@ -321,10 +321,14 @@ export function formatMoney(amount: number, currency: CurrencyPreset): string {
     : `${formatted} ${currency.symbol}`;
 }
 
-export function formatDuration(seconds: number): string {
+export function formatDuration(seconds: number, lang: "fa" | "en" = "en"): string {
   if (!seconds || seconds <= 0) return "—";
   const hrs = Math.floor(seconds / 3600);
   const mins = Math.floor((seconds % 3600) / 60);
+  if (lang === "fa") {
+    if (hrs === 0) return `${Math.max(1, mins)} دقیقه`;
+    return `${hrs} ساعت ${mins} دقیقه`;
+  }
   if (hrs === 0) return `${Math.max(1, mins)}m`;
   return `${hrs}h ${mins}m`;
 }

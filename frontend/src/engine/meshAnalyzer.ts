@@ -71,6 +71,24 @@ export type QuoteBreakdown = {
   unitPrice: number;
 };
 
+export type RotationSteps = {
+  x: number;
+  y: number;
+  z: number;
+};
+
+export type OrientationCandidate = {
+  rotation: RotationSteps;
+  analysis: GeometryAnalysis;
+};
+
+export type PrintabilityFlags = {
+  exceedsBed: boolean;
+  tinyScale: boolean;
+  nonManifold: boolean;
+  unsupportedOverhang: boolean;
+};
+
 export type SimulationEstimate = {
   dims: { x: number; y: number; z: number };
   triangles: number;
@@ -86,6 +104,7 @@ export type SimulationEstimate = {
   filamentMeters: number;
   supportPillars: SupportPillar[];
   warnings: string[];
+  flags: PrintabilityFlags;
   quote: QuoteBreakdown;
   source: "browser-simulator" | "cura-api";
 };
@@ -417,30 +436,33 @@ export function estimatePrintFromGeometry(
     (modelExtrudedMm3 + supportExtrudedMm3) / filamentCrossSectionMm2 / 1000;
 
   // Warnings matching real production constraints
-  const warnings: string[] = [];
-  if (
+  const exceedsBed =
     analysis.dims.x > BUILD_VOLUME_MM.x ||
     analysis.dims.z > BUILD_VOLUME_MM.y ||
-    analysis.dims.y > BUILD_VOLUME_MM.z
-  ) {
+    analysis.dims.y > BUILD_VOLUME_MM.z;
+  const tinyScale =
+    analysis.dims.x > 0 &&
+    Math.max(analysis.dims.x, analysis.dims.y, analysis.dims.z) < 4;
+  const nonManifold = !analysis.isWatertight && analysis.triangles > 0;
+  const unsupportedOverhang = !print.supports && overhangAreaMm2 > 150;
+
+  const warnings: string[] = [];
+  if (exceedsBed) {
     warnings.push(
       `Exceeds ${BUILD_VOLUME_MM.x} × ${BUILD_VOLUME_MM.y} × ${BUILD_VOLUME_MM.z} mm FDM build volume — reduce scale or rotate part.`
     );
   }
-  if (
-    analysis.dims.x > 0 &&
-    Math.max(analysis.dims.x, analysis.dims.y, analysis.dims.z) < 4
-  ) {
+  if (tinyScale) {
     warnings.push(
       "Model is under 4 mm — if exported in meters or inches, increase scale."
     );
   }
-  if (!analysis.isWatertight && analysis.triangles > 0) {
+  if (nonManifold) {
     warnings.push(
       "Open or non-manifold mesh detected — volume estimated from bounding shell."
     );
   }
-  if (!print.supports && overhangAreaMm2 > 150) {
+  if (unsupportedOverhang) {
     warnings.push(
       `${(overhangAreaMm2 / 100).toFixed(1)} cm² overhangs exceed ${print.supportAngle}° with supports disabled — consider enabling supports or rotating.`
     );
@@ -463,7 +485,65 @@ export function estimatePrintFromGeometry(
     filamentMeters,
     supportPillars: print.supports ? supportPillars : [],
     warnings,
+    flags: {
+      exceedsBed,
+      tinyScale,
+      nonManifold,
+      unsupportedOverhang,
+    },
     quote,
     source: "browser-simulator",
   };
+}
+
+const PRINCIPAL_ROTATIONS: RotationSteps[] = [
+  { x: 0, y: 0, z: 0 },
+  { x: 1, y: 0, z: 0 },
+  { x: 2, y: 0, z: 0 },
+  { x: 3, y: 0, z: 0 },
+  { x: 0, y: 0, z: 1 },
+  { x: 0, y: 0, z: 3 },
+  { x: 0, y: 1, z: 0 },
+];
+
+export function computeOrientationCandidates(
+  root: THREE.Object3D,
+  totalScale: number
+): OrientationCandidate[] {
+  const prevPos = root.position.clone();
+  const prevRot = root.rotation.clone();
+  const prevScale = root.scale.clone();
+
+  const candidates: OrientationCandidate[] = [];
+  const s = Math.max(0.05, totalScale);
+
+  for (const rot of PRINCIPAL_ROTATIONS) {
+    root.position.set(0, 0, 0);
+    root.rotation.set(
+      THREE.MathUtils.degToRad(rot.x * 90),
+      THREE.MathUtils.degToRad(rot.y * 90),
+      THREE.MathUtils.degToRad(rot.z * 90)
+    );
+    root.scale.set(s, s, s);
+    root.updateMatrixWorld(true);
+
+    const box = new THREE.Box3().setFromObject(root);
+    if (!box.isEmpty()) {
+      const center = box.getCenter(new THREE.Vector3());
+      root.position.set(-center.x, -box.min.y, -center.z);
+    }
+    root.updateMatrixWorld(true);
+
+    candidates.push({
+      rotation: rot,
+      analysis: extractGeometryAnalysis(root),
+    });
+  }
+
+  root.position.copy(prevPos);
+  root.rotation.copy(prevRot);
+  root.scale.copy(prevScale);
+  root.updateMatrixWorld(true);
+
+  return candidates;
 }

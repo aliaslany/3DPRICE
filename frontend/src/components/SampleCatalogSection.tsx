@@ -16,8 +16,10 @@ import {
   GeometryAnalysis,
   PrintConfig,
 } from "../engine/meshAnalyzer";
+import { Lang, SAMPLE_I18N, UI_COPY } from "../i18n/translations";
 
 type Props = {
+  lang: Lang;
   sampleAnalyses: Record<string, GeometryAnalysis>;
   activeSampleId: string | null;
   printConfig: PrintConfig;
@@ -28,9 +30,10 @@ type Props = {
   onSelectCurrency: (code: CurrencyCode) => void;
 };
 
-const COMPARE_CURRENCIES: CurrencyCode[] = ["USD", "EUR", "GBP", "IRR"];
+const COMPARE_CURRENCIES: CurrencyCode[] = ["IRR", "USD", "EUR", "GBP"];
 
 export default function SampleCatalogSection({
+  lang,
   sampleAnalyses,
   activeSampleId,
   printConfig,
@@ -42,6 +45,8 @@ export default function SampleCatalogSection({
 }: Props) {
   const [matrixQty, setMatrixQty] = useState<number>(1);
   const tier = SHOP_TIERS[shopTierId];
+  const t = UI_COPY[lang];
+  const sampleNames = SAMPLE_I18N[lang];
 
   const rows = useMemo(() => {
     return SAMPLE_OBJECTS.map((sample) => {
@@ -77,22 +82,25 @@ export default function SampleCatalogSection({
     <section className="catalog-section" id="catalog">
       <div className="section-head">
         <div>
-          <div className="eyebrow">02 / LIVE SAMPLE OBJECTS &amp; MULTI-CURRENCY MATRIX</div>
+          <div className="eyebrow">{t.catalogEyebrow}</div>
           <h2>
-            Real geometry across
+            {t.catalogTitleTop}
             <br />
-            <em>real currencies.</em>
+            <em>{t.catalogTitleAccent}</em>
           </h2>
         </div>
         <div className="catalog-head-right">
           <p>
-            Every row below is computed live from actual triangle meshes using your active print
-            settings ({printConfig.material}, {printConfig.layerHeight.toFixed(2)}mm,{" "}
-            {printConfig.infill}% infill, {printConfig.walls} walls, supports{" "}
-            {printConfig.supports ? "ON" : "OFF"}).
+            {t.catalogSub} (
+            <span dir="ltr">
+              {printConfig.material}, {printConfig.layerHeight.toFixed(2)}mm,{" "}
+              {printConfig.infill}% infill, {printConfig.walls}w, supports{" "}
+              {printConfig.supports ? "ON" : "OFF"}
+            </span>
+            ).
           </p>
           <div className="matrix-qty">
-            <span>BATCH QTY</span>
+            <span>{t.batchQty}</span>
             {[1, 5, 10, 25].map((q) => (
               <button
                 type="button"
@@ -111,12 +119,12 @@ export default function SampleCatalogSection({
         <table className="matrix-table">
           <thead>
             <tr>
-              <th>3D Sample Object</th>
-              <th>Dimensions (mm)</th>
-              <th>Volume / Weight</th>
-              <th>Print Time</th>
+              <th>{t.colObject}</th>
+              <th>{t.colDims}</th>
+              <th>{t.colVolWeight}</th>
+              <th>{t.colTime}</th>
               <th className="num">
-                Active ({activeCurrency.code})
+                {t.colActiveCurr} ({activeCurrency.code})
               </th>
               {COMPARE_CURRENCIES.map((code) => (
                 <th key={code} className="num">
@@ -124,7 +132,6 @@ export default function SampleCatalogSection({
                     type="button"
                     className={`th-curr ${activeCurrency.code === code ? "active" : ""}`}
                     onClick={() => onSelectCurrency(code)}
-                    title={`Switch workspace currency to ${CURRENCIES[code].name}`}
                   >
                     {code} ({CURRENCIES[code].symbol})
                   </button>
@@ -136,25 +143,28 @@ export default function SampleCatalogSection({
           <tbody>
             {rows.map(({ sample, analysis, activeEstimate, multiCurrency }) => {
               const isSelected = activeSampleId === sample.id;
+              const sMeta = sampleNames[sample.id];
               return (
                 <tr key={sample.id} className={isSelected ? "selected-row" : ""}>
                   <td>
                     <div className="obj-cell">
-                      <strong>{sample.name}</strong>
-                      <small>{sample.category}</small>
-                      <span className="obj-insight">{sample.pricingInsight}</span>
+                      <strong>{sMeta?.name || sample.name}</strong>
+                      <small>{sMeta?.category || sample.category}</small>
+                      <span className="obj-insight">
+                        {sMeta?.insight || sample.pricingInsight}
+                      </span>
                     </div>
                   </td>
-                  <td className="mono-cell">
+                  <td className="mono-cell" dir="ltr">
                     {analysis
                       ? `${analysis.dims.x.toFixed(0)} × ${analysis.dims.y.toFixed(0)} × ${analysis.dims.z.toFixed(0)}`
-                      : "Loading…"}
+                      : "—"}
                   </td>
                   <td className="mono-cell">
                     {activeEstimate ? (
                       <>
-                        {analysis?.volumeCm3.toFixed(1)} cm³
-                        <small>
+                        <span dir="ltr">{analysis?.volumeCm3.toFixed(1)} cm³</span>
+                        <small dir="ltr">
                           {activeEstimate.weightG.toFixed(1)} g
                           {activeEstimate.supportWeightG > 0.1
                             ? ` (+${activeEstimate.supportWeightG.toFixed(1)}g sup)`
@@ -168,8 +178,8 @@ export default function SampleCatalogSection({
                   <td className="mono-cell">
                     {activeEstimate ? (
                       <>
-                        {formatDuration(activeEstimate.printTimeSec)}
-                        <small>{activeEstimate.layers} layers</small>
+                        {formatDuration(activeEstimate.printTimeSec, lang)}
+                        <small dir="ltr">{activeEstimate.layers} layers</small>
                       </>
                     ) : (
                       "—"
@@ -178,9 +188,14 @@ export default function SampleCatalogSection({
                   <td className="num active-price-cell">
                     {activeEstimate ? (
                       <>
-                        <strong>{formatMoney(activeEstimate.quote.total, activeCurrency)}</strong>
+                        <strong dir="ltr">
+                          {formatMoney(activeEstimate.quote.total, activeCurrency)}
+                        </strong>
                         {matrixQty > 1 && (
-                          <small>{formatMoney(activeEstimate.quote.unitPrice, activeCurrency)} / ea</small>
+                          <small dir="ltr">
+                            {formatMoney(activeEstimate.quote.unitPrice, activeCurrency)}{" "}
+                            {t.perUnitShort}
+                          </small>
                         )}
                       </>
                     ) : (
@@ -189,9 +204,11 @@ export default function SampleCatalogSection({
                   </td>
                   {multiCurrency.map((mc) => (
                     <td key={mc.code} className="num mono-cell">
-                      <span>{formatMoney(mc.total, mc.preset)}</span>
+                      <span dir="ltr">{formatMoney(mc.total, mc.preset)}</span>
                       {matrixQty > 1 && (
-                        <small>{formatMoney(mc.unit, mc.preset)} / ea</small>
+                        <small dir="ltr">
+                          {formatMoney(mc.unit, mc.preset)} {t.perUnitShort}
+                        </small>
                       )}
                     </td>
                   ))}
@@ -201,7 +218,7 @@ export default function SampleCatalogSection({
                       className={isSelected ? "loaded-btn" : "load-btn"}
                       onClick={() => onSelectSample(sample)}
                     >
-                      {isSelected ? "Loaded ✓" : "Simulate →"}
+                      {isSelected ? t.btnLoaded : t.btnSimulate}
                     </button>
                   </td>
                 </tr>

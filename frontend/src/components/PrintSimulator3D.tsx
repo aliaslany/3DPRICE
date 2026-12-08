@@ -6,21 +6,21 @@ import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import { ThreeMFLoader } from "three/examples/jsm/loaders/3MFLoader.js";
 import { BUILD_VOLUME_MM, MATERIALS, MaterialId } from "../data/catalog";
 import {
+  computeOrientationCandidates,
   extractGeometryAnalysis,
   GeometryAnalysis,
+  OrientationCandidate,
+  RotationSteps,
   SupportPillar,
 } from "../engine/meshAnalyzer";
 
-export type RotationSteps = {
-  x: number; // multiples of 90 deg
-  y: number;
-  z: number;
-};
+export type { RotationSteps };
 
 type Props = {
   file: File | null;
   parametricGeometry: THREE.BufferGeometry | null;
   scalePct: number;
+  unitMultiplier: number;
   rotation: RotationSteps;
   materialId: MaterialId;
   filamentHex: string;
@@ -34,6 +34,7 @@ type Props = {
   autoRotate: boolean;
   cameraResetNonce: number;
   onAnalysis: (analysis: GeometryAnalysis) => void;
+  onOrientationCandidates?: (candidates: OrientationCandidate[]) => void;
   onLoadError?: (msg: string | null) => void;
 };
 
@@ -126,6 +127,7 @@ export default function PrintSimulator3D({
   file,
   parametricGeometry,
   scalePct,
+  unitMultiplier,
   rotation,
   materialId,
   filamentHex,
@@ -139,6 +141,7 @@ export default function PrintSimulator3D({
   autoRotate,
   cameraResetNonce,
   onAnalysis,
+  onOrientationCandidates,
   onLoadError,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -161,6 +164,9 @@ export default function PrintSimulator3D({
   const onLoadErrorRef = useRef(onLoadError);
   onLoadErrorRef.current = onLoadError;
 
+  const onCandidatesRef = useRef(onOrientationCandidates);
+  onCandidatesRef.current = onOrientationCandidates;
+
   const renderOptsRef = useRef({
     materialId,
     filamentHex,
@@ -169,6 +175,7 @@ export default function PrintSimulator3D({
     supportAngle,
     clipEnabled,
     scalePct,
+    unitMultiplier,
     rotation,
   });
   renderOptsRef.current = {
@@ -179,6 +186,7 @@ export default function PrintSimulator3D({
     supportAngle,
     clipEnabled,
     scalePct,
+    unitMultiplier,
     rotation,
   };
 
@@ -399,7 +407,7 @@ export default function PrintSimulator3D({
       onLoadErrorRef.current?.(null);
 
       // Apply current transforms and seat onto build plate immediately
-      applyTransformsAndAnalyze(obj);
+      applyTransformsAndAnalyze(obj, true);
       if (shouldFit) {
         fitCameraToPivot();
       }
@@ -474,9 +482,12 @@ export default function PrintSimulator3D({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file, parametricGeometry]);
 
-  const applyTransformsAndAnalyze = (obj: THREE.Object3D) => {
+  const applyTransformsAndAnalyze = (
+    obj: THREE.Object3D,
+    recomputeCandidates: boolean
+  ) => {
     const opts = renderOptsRef.current;
-    const s = Math.max(0.1, opts.scalePct / 100);
+    const s = Math.max(0.05, (opts.scalePct / 100) * opts.unitMultiplier);
     obj.position.set(0, 0, 0);
     obj.rotation.set(
       THREE.MathUtils.degToRad(opts.rotation.x * 90),
@@ -499,15 +510,35 @@ export default function PrintSimulator3D({
 
     const analysis = extractGeometryAnalysis(obj);
     onAnalysisRef.current(analysis);
+    if (recomputeCandidates && onCandidatesRef.current) {
+      onCandidatesRef.current(computeOrientationCandidates(obj, s));
+    }
   };
 
-  // Update transforms (scale / rotation) smoothly without reloading geometry
+  // Update scale / unitMultiplier -> re-analyze & recompute orientation candidates
   useEffect(() => {
     const obj = loadedModelRef.current;
     if (!obj) return;
-    applyTransformsAndAnalyze(obj);
+    applyTransformsAndAnalyze(obj, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scalePct, rotation.x, rotation.y, rotation.z]);
+  }, [scalePct, unitMultiplier]);
+
+  // Fit camera when unitMultiplier changes (e.g. meters -> mm)
+  const prevUnitRef = useRef(unitMultiplier);
+  useEffect(() => {
+    if (prevUnitRef.current !== unitMultiplier) {
+      prevUnitRef.current = unitMultiplier;
+      fitCameraToPivot();
+    }
+  }, [unitMultiplier]);
+
+  // Update rotation smoothly without recomputing candidates
+  useEffect(() => {
+    const obj = loadedModelRef.current;
+    if (!obj) return;
+    applyTransformsAndAnalyze(obj, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rotation.x, rotation.y, rotation.z]);
 
   // Fast 60fps clip-plane position update without reallocating materials
   useEffect(() => {

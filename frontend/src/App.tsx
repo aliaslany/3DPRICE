@@ -1,8 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import * as THREE from "three";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
-import PrintSimulator3D, { RotationSteps } from "./components/PrintSimulator3D";
-import QuoteBreakdown, { SavedQuoteItem } from "./components/QuoteBreakdown";
+import QuoteBreakdown, {
+  AutoOrientSuggestion,
+  SavedQuoteItem,
+} from "./components/QuoteBreakdown";
 import SampleCatalogSection from "./components/SampleCatalogSection";
 import {
   BUILD_VOLUME_MM,
@@ -25,7 +35,9 @@ import {
   estimatePrintFromGeometry,
   extractGeometryAnalysis,
   GeometryAnalysis,
+  OrientationCandidate,
   PrintConfig,
+  RotationSteps,
   SimulationEstimate,
 } from "./engine/meshAnalyzer";
 import {
@@ -35,10 +47,26 @@ import {
   ParametricKind,
   ParametricParams,
 } from "./engine/parametricBuilder";
+import {
+  CURRENCY_NAMES,
+  Lang,
+  MATERIAL_I18N,
+  PARAMETRIC_NAMES,
+  SAMPLE_I18N,
+  TIER_I18N,
+  UI_COPY,
+} from "./i18n/translations";
+
+const PrintSimulator3D = lazy(() => import("./components/PrintSimulator3D"));
 
 const ENV_API = import.meta.env.VITE_API_URL || "";
 
+const LS_LANG_KEY = "3dprice.lang.v1";
+const LS_PREFS_KEY = "3dprice.prefs.v1";
+const LS_BASKET_KEY = "3dprice.basket.v1";
+
 type ObjectMode = "sample" | "parametric" | "upload";
+type ViewMode = "customer" | "operator";
 
 type BackendOverride = {
   weight_g: number;
@@ -46,7 +74,111 @@ type BackendOverride = {
   layers?: number;
 };
 
+type PersistedPrefs = {
+  viewMode: ViewMode;
+  currencyCode: CurrencyCode;
+  shopTierId: ShopTierId;
+  material: MaterialId;
+  layerHeight: number;
+  infill: number;
+  walls: number;
+  supports: boolean;
+  supportAngle: number;
+  filamentPerKg: number;
+  machinePerHour: number;
+  labor: number;
+  delivery: number;
+  deliveryEnabled: boolean;
+  markup: number;
+  quantity: number;
+};
+
+function loadInitialLang(): Lang {
+  try {
+    const raw = localStorage.getItem(LS_LANG_KEY);
+    if (raw === "en" || raw === "fa") return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return "fa";
+}
+
+function loadInitialPrefs(): PersistedPrefs {
+  const defaultCurr = CURRENCIES.IRR;
+  const fallback: PersistedPrefs = {
+    viewMode: "operator",
+    currencyCode: "IRR",
+    shopTierId: "standard",
+    material: "PETG",
+    layerHeight: 0.2,
+    infill: 20,
+    walls: 3,
+    supports: true,
+    supportAngle: 55,
+    filamentPerKg: defaultCurr.filamentPerKg.PETG,
+    machinePerHour: defaultCurr.machinePerHour,
+    labor: defaultCurr.labor,
+    delivery: defaultCurr.delivery,
+    deliveryEnabled: false,
+    markup: SHOP_TIERS.standard.defaultMarkup,
+    quantity: 1,
+  };
+  try {
+    const raw = localStorage.getItem(LS_PREFS_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<PersistedPrefs>;
+    const currCode =
+      parsed.currencyCode && parsed.currencyCode in CURRENCIES
+        ? parsed.currencyCode
+        : fallback.currencyCode;
+    const mat =
+      parsed.material && parsed.material in MATERIALS
+        ? parsed.material
+        : fallback.material;
+    const tier =
+      parsed.shopTierId && parsed.shopTierId in SHOP_TIERS
+        ? parsed.shopTierId
+        : fallback.shopTierId;
+    return {
+      ...fallback,
+      ...parsed,
+      currencyCode: currCode,
+      material: mat,
+      shopTierId: tier,
+      viewMode: parsed.viewMode === "customer" ? "customer" : "operator",
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function loadInitialBasket(): SavedQuoteItem[] {
+  try {
+    const raw = localStorage.getItem(LS_BASKET_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+const CURRENCY_ORDER: CurrencyCode[] = [
+  "IRR",
+  "USD",
+  "EUR",
+  "GBP",
+  "AED",
+  "CAD",
+  "TRY",
+  "JPY",
+];
+
 export default function App() {
+  const [lang, setLang] = useState<Lang>(loadInitialLang);
+  const initialPrefs = useMemo(loadInitialPrefs, []);
+  const t = UI_COPY[lang];
+
   // Object source state
   const [objectMode, setObjectMode] = useState<ObjectMode>("sample");
   const [activeSampleId, setActiveSampleId] = useState<string>(SAMPLE_OBJECTS[0].id);
@@ -57,6 +189,7 @@ export default function App() {
 
   // 3D Simulator state
   const [scalePct, setScalePct] = useState<number>(100);
+  const [unitMultiplier, setUnitMultiplier] = useState<number>(1);
   const [rotation, setRotation] = useState<RotationSteps>({ x: 0, y: 0, z: 0 });
   const [wireframe, setWireframe] = useState<boolean>(false);
   const [showOverhangs, setShowOverhangs] = useState<boolean>(true);
@@ -71,37 +204,35 @@ export default function App() {
   const [simProgress, setSimProgress] = useState<number>(1);
   const [isPlayingSim, setIsPlayingSim] = useState<boolean>(false);
 
-  // Print configuration
-  const [material, setMaterial] = useState<MaterialId>("PETG");
-  const [layerHeight, setLayerHeight] = useState<number>(0.2);
-  const [infill, setInfill] = useState<number>(20);
-  const [walls, setWalls] = useState<number>(3);
-  const [supports, setSupports] = useState<boolean>(true);
-  const [supportAngle, setSupportAngle] = useState<number>(55);
+  // Print & View Mode configuration (persisted)
+  const [viewMode, setViewMode] = useState<ViewMode>(initialPrefs.viewMode);
+  const [material, setMaterial] = useState<MaterialId>(initialPrefs.material);
+  const [layerHeight, setLayerHeight] = useState<number>(initialPrefs.layerHeight);
+  const [infill, setInfill] = useState<number>(initialPrefs.infill);
+  const [walls, setWalls] = useState<number>(initialPrefs.walls);
+  const [supports, setSupports] = useState<boolean>(initialPrefs.supports);
+  const [supportAngle, setSupportAngle] = useState<number>(initialPrefs.supportAngle);
 
-  // Currency & Cost configuration
-  const [currencyCode, setCurrencyCode] = useState<CurrencyCode>("USD");
-  const [shopTierId, setShopTierId] = useState<ShopTierId>("standard");
-  const [filamentPerKg, setFilamentPerKg] = useState<number>(
-    CURRENCIES.USD.filamentPerKg.PETG
-  );
-  const [machinePerHour, setMachinePerHour] = useState<number>(
-    CURRENCIES.USD.machinePerHour
-  );
-  const [labor, setLabor] = useState<number>(CURRENCIES.USD.labor);
-  const [delivery, setDelivery] = useState<number>(CURRENCIES.USD.delivery);
-  const [deliveryEnabled, setDeliveryEnabled] = useState<boolean>(false);
-  const [markup, setMarkup] = useState<number>(SHOP_TIERS.standard.defaultMarkup);
-  const [quantity, setQuantity] = useState<number>(1);
+  // Currency & Cost configuration (persisted)
+  const [currencyCode, setCurrencyCode] = useState<CurrencyCode>(initialPrefs.currencyCode);
+  const [shopTierId, setShopTierId] = useState<ShopTierId>(initialPrefs.shopTierId);
+  const [filamentPerKg, setFilamentPerKg] = useState<number>(initialPrefs.filamentPerKg);
+  const [machinePerHour, setMachinePerHour] = useState<number>(initialPrefs.machinePerHour);
+  const [labor, setLabor] = useState<number>(initialPrefs.labor);
+  const [delivery, setDelivery] = useState<number>(initialPrefs.delivery);
+  const [deliveryEnabled, setDeliveryEnabled] = useState<boolean>(initialPrefs.deliveryEnabled);
+  const [markup, setMarkup] = useState<number>(initialPrefs.markup);
+  const [quantity, setQuantity] = useState<number>(initialPrefs.quantity);
 
-  // Analysis & Backend slicing state
+  // Analysis, Auto-Orient & Backend slicing state
   const [analysis, setAnalysis] = useState<GeometryAnalysis | null>(null);
+  const [orientationCandidates, setOrientationCandidates] = useState<OrientationCandidate[]>([]);
   const [backendOverride, setBackendOverride] = useState<BackendOverride | null>(null);
   const [apiEndpoint, setApiEndpoint] = useState<string>(ENV_API);
   const [showApiConfig, setShowApiConfig] = useState<boolean>(false);
   const [slicingBusy, setSlicingBusy] = useState<boolean>(false);
   const [apiStatusNote, setApiStatusNote] = useState<string | null>(null);
-  const [savedQuotes, setSavedQuotes] = useState<SavedQuoteItem[]>([]);
+  const [savedQuotes, setSavedQuotes] = useState<SavedQuoteItem[]>(loadInitialBasket);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
@@ -111,13 +242,78 @@ export default function App() {
     FILAMENT_COLORS.find((c) => c.id === filamentColorId)?.hex ||
     FILAMENT_COLORS[0].hex;
 
+  // Sync HTML lang, dir & title + persist language
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === "fa" ? "rtl" : "ltr";
+    document.title = UI_COPY[lang].pageTitle;
+    try {
+      localStorage.setItem(LS_LANG_KEY, lang);
+    } catch {
+      // ignore
+    }
+  }, [lang]);
+
+  // Persist user preferences & cost configuration
+  useEffect(() => {
+    const payload: PersistedPrefs = {
+      viewMode,
+      currencyCode,
+      shopTierId,
+      material,
+      layerHeight,
+      infill,
+      walls,
+      supports,
+      supportAngle,
+      filamentPerKg,
+      machinePerHour,
+      labor,
+      delivery,
+      deliveryEnabled,
+      markup,
+      quantity,
+    };
+    try {
+      localStorage.setItem(LS_PREFS_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore
+    }
+  }, [
+    viewMode,
+    currencyCode,
+    shopTierId,
+    material,
+    layerHeight,
+    infill,
+    walls,
+    supports,
+    supportAngle,
+    filamentPerKg,
+    machinePerHour,
+    labor,
+    delivery,
+    deliveryEnabled,
+    markup,
+    quantity,
+  ]);
+
+  // Persist saved quote basket
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_BASKET_KEY, JSON.stringify(savedQuotes));
+    } catch {
+      // ignore
+    }
+  }, [savedQuotes]);
+
   // Build parametric BufferGeometry when in parametric mode
   const parametricGeometry = useMemo(() => {
     if (objectMode !== "parametric") return null;
     return buildParametricGeometry(parametric);
   }, [objectMode, parametric]);
 
-  // Preload all 6 sample STL files cleanly for instant switching & live comparison matrix
+  // Preload all 6 sample STL files cleanly for instant switching & live matrix
   useEffect(() => {
     let cancelled = false;
     const loader = new STLLoader();
@@ -150,7 +346,6 @@ export default function App() {
       }
     };
 
-    // Prioritize initial sample first for immediate render
     const first = SAMPLE_OBJECTS[0];
     loadSample(first, true).then(() => {
       SAMPLE_OBJECTS.slice(1).forEach((s) => loadSample(s, false));
@@ -161,7 +356,7 @@ export default function App() {
     };
   }, []);
 
-  // Clear backend override whenever model geometry or print settings change
+  // Clear backend override whenever geometry or print settings change
   useEffect(() => {
     setBackendOverride(null);
     setApiStatusNote(null);
@@ -169,6 +364,7 @@ export default function App() {
     activeFile,
     parametricGeometry,
     scalePct,
+    unitMultiplier,
     rotation.x,
     rotation.y,
     rotation.z,
@@ -180,7 +376,6 @@ export default function App() {
     supportAngle,
   ]);
 
-  // Apply currency / tier / material market rates cleanly
   const syncRates = useCallback(
     (nextCurrency: CurrencyCode, nextMaterial: MaterialId, nextTier: ShopTierId) => {
       const curr = CURRENCIES[nextCurrency];
@@ -260,6 +455,47 @@ export default function App() {
     };
   }, [analysis, printConfig, costConfig, backendOverride]);
 
+  // Compute Auto-Orient savings suggestion across 7 principal orientations
+  const autoOrientSuggestion: AutoOrientSuggestion | null = useMemo(() => {
+    if (!estimate || orientationCandidates.length === 0) return null;
+
+    let best: { cand: OrientationCandidate; est: SimulationEstimate } | null = null;
+    for (const cand of orientationCandidates) {
+      const est = estimatePrintFromGeometry(cand.analysis, printConfig, costConfig);
+      if (est.flags.exceedsBed) continue;
+      if (
+        !best ||
+        est.quote.total < best.est.quote.total - 1e-6 ||
+        (Math.abs(est.quote.total - best.est.quote.total) <= 1e-6 &&
+          est.supportWeightG < best.est.supportWeightG)
+      ) {
+        best = { cand, est };
+      }
+    }
+
+    if (!best) return null;
+    const sameOrientation =
+      best.cand.rotation.x === rotation.x &&
+      best.cand.rotation.y === rotation.y &&
+      best.cand.rotation.z === rotation.z;
+    if (sameOrientation) return null;
+
+    const savings = estimate.quote.total - best.est.quote.total;
+    const savingsPct = estimate.quote.total > 0 ? (savings / estimate.quote.total) * 100 : 0;
+    const fixesBedFit = estimate.flags.exceedsBed && !best.est.flags.exceedsBed;
+
+    if (!fixesBedFit && savingsPct < 3) return null;
+
+    return {
+      rotation: best.cand.rotation,
+      newTotal: best.est.quote.total,
+      savings: Math.max(0, savings),
+      savingsPct: Math.max(0, savingsPct),
+      weightSavedG: Math.max(0, estimate.supportWeightG - best.est.supportWeightG),
+      fixesBedFit,
+    };
+  }, [estimate, orientationCandidates, printConfig, costConfig, rotation]);
+
   // Animate Layer-by-Layer print simulation when playing
   useEffect(() => {
     if (!isPlayingSim) return;
@@ -289,22 +525,23 @@ export default function App() {
 
   const activeModelName = useMemo(() => {
     if (objectMode === "parametric") {
-      return `parametric-${parametric.kind}-${parametric.width}x${parametric.depth}x${parametric.height}.stl`;
+      return `${PARAMETRIC_NAMES[lang][parametric.kind]} (${parametric.width}×${parametric.depth}×${parametric.height})`;
     }
     if (objectMode === "sample") {
       return (
-        SAMPLE_OBJECTS.find((s) => s.id === activeSampleId)?.name ||
+        SAMPLE_I18N[lang][activeSampleId]?.name ||
         activeFile?.name ||
         "Sample Model"
       );
     }
     return activeFile?.name || "Uploaded Model";
-  }, [objectMode, parametric, activeSampleId, activeFile]);
+  }, [objectMode, parametric, activeSampleId, activeFile, lang]);
 
   const selectSample = (sample: SampleObjectMeta, scroll = false) => {
     setObjectMode("sample");
     setActiveSampleId(sample.id);
     setScalePct(100);
+    setUnitMultiplier(1);
     setRotation({ x: 0, y: 0, z: 0 });
     setClipEnabled(false);
     setIsPlayingSim(false);
@@ -329,12 +566,13 @@ export default function App() {
 
   const handleFileUpload = (file: File) => {
     if (!/\.(stl|obj|3mf)$/i.test(file.name)) {
-      setLoadError("Please choose a valid .stl, .obj, or .3mf 3D model.");
+      setLoadError(t.invalidFile);
       return;
     }
     setObjectMode("upload");
     setActiveFile(file);
     setScalePct(100);
+    setUnitMultiplier(1);
     setRotation({ x: 0, y: 0, z: 0 });
     setClipEnabled(false);
     setIsPlayingSim(false);
@@ -343,11 +581,12 @@ export default function App() {
 
   const downloadParametricStl = () => {
     if (!parametricGeometry) return;
-    const f = geometryToStlFile(parametricGeometry, activeModelName);
+    const filename = `parametric-${parametric.kind}-${parametric.width}x${parametric.depth}x${parametric.height}.stl`;
+    const f = geometryToStlFile(parametricGeometry, filename);
     const url = URL.createObjectURL(f);
     const a = document.createElement("a");
     a.href = url;
-    a.download = activeModelName;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -356,7 +595,7 @@ export default function App() {
     const endpoint = apiEndpoint.trim();
     const targetFile =
       objectMode === "parametric" && parametricGeometry
-        ? geometryToStlFile(parametricGeometry, activeModelName)
+        ? geometryToStlFile(parametricGeometry, `parametric-${parametric.kind}.stl`)
         : activeFile;
     if (!targetFile) return;
 
@@ -387,12 +626,10 @@ export default function App() {
         print_time_sec: data.print_time_sec,
         layers: data.layers,
       });
-      setApiStatusNote("Verified using live FastAPI + CuraEngine G-code response.");
+      setApiStatusNote(t.apiVerifiedNote);
     } catch {
       setBackendOverride(null);
-      setApiStatusNote(
-        "CuraEngine API unavailable — showing accurate Browser Geometry Simulation."
-      );
+      setApiStatusNote(t.apiFallbackNote);
     } finally {
       setSlicingBusy(false);
     }
@@ -419,6 +656,17 @@ export default function App() {
     ]);
   };
 
+  const handleScaleToFit = () => {
+    if (!estimate) return;
+    const ratio = Math.min(
+      BUILD_VOLUME_MM.x / Math.max(0.01, estimate.dims.x),
+      BUILD_VOLUME_MM.y / Math.max(0.01, estimate.dims.z),
+      BUILD_VOLUME_MM.z / Math.max(0.01, estimate.dims.y)
+    );
+    const nextPct = Math.max(5, Math.floor(scalePct * ratio * 0.94));
+    setScalePct(nextPct);
+  };
+
   const rotateAxis = (axis: keyof RotationSteps) => {
     setRotation((prev) => ({ ...prev, [axis]: (prev[axis] + 1) % 4 }));
   };
@@ -438,8 +686,21 @@ export default function App() {
   const scrollToWorkspace = () =>
     workspaceRef.current?.scrollIntoView({ behavior: "smooth" });
 
+  const orderedCurrencies = useMemo(
+    () =>
+      CURRENCY_ORDER.map((c) => CURRENCIES[c]).filter(Boolean) as typeof CURRENCY_LIST,
+    []
+  );
+
+  const activeQualityPreset = useMemo(() => {
+    if (Math.abs(layerHeight - 0.28) < 0.01 && infill === 15) return "draft";
+    if (Math.abs(layerHeight - 0.2) < 0.01 && infill === 20) return "standard";
+    if (Math.abs(layerHeight - 0.12) < 0.01 && infill === 30) return "fine";
+    return "custom";
+  }, [layerHeight, infill]);
+
   return (
-    <div className="site" id="top">
+    <div className="site" id="top" dir={lang === "fa" ? "rtl" : "ltr"}>
       <header className="nav">
         <a className="brand" href="#top">
           <span>PC</span>
@@ -447,9 +708,9 @@ export default function App() {
           <em>3DPRICE</em>
         </a>
         <nav>
-          <a href="#workspace">3D Simulator</a>
-          <a href="#catalog">Sample Matrix</a>
-          <a href="#process">Pricing Model</a>
+          <a href="#workspace">{t.navSimulator}</a>
+          <a href="#catalog">{t.navCatalog}</a>
+          <a href="#process">{t.navProcess}</a>
           <a
             href="https://github.com/aliaslany/3DPRICE"
             target="_blank"
@@ -458,37 +719,51 @@ export default function App() {
             GitHub ↗
           </a>
         </nav>
-        <button type="button" className="nav-cta" onClick={scrollToWorkspace}>
-          Open Simulator <span>↗</span>
-        </button>
+        <div className="nav-right">
+          <div className="lang-switch" role="group" aria-label="Language">
+            <button
+              type="button"
+              className={lang === "fa" ? "active" : ""}
+              onClick={() => setLang("fa")}
+            >
+              FA
+            </button>
+            <button
+              type="button"
+              className={lang === "en" ? "active" : ""}
+              onClick={() => setLang("en")}
+            >
+              EN
+            </button>
+          </div>
+          <button type="button" className="nav-cta" onClick={scrollToWorkspace}>
+            {t.navCta} <span>↗</span>
+          </button>
+        </div>
       </header>
 
       <section className="hero">
         <div className="hero-copy">
           <div className="eyebrow">
-            <i /> INTERACTIVE 3D OBJECT SIMULATOR &amp; QUOTATION ENGINE
+            <i /> {t.heroEyebrow}
           </div>
           <h1>
-            Simulate every print.
+            {t.heroTitleTop}
             <br />
-            <em>Price with precision.</em>
+            <em>{t.heroTitleAccent}</em>
           </h1>
-          <p>
-            Inspect real STL, OBJ &amp; 3MF meshes on a calibrated 220×220×250 mm build
-            plate, simulate overhangs, support pillars &amp; layer slicing, and compute
-            transparent multi-currency manufacturing quotes in real time.
-          </p>
+          <p>{t.heroDesc}</p>
           <div className="hero-actions">
             <button type="button" className="primary" onClick={scrollToWorkspace}>
-              Launch 3D Simulator <span>→</span>
+              {t.heroPrimary} <span>{lang === "fa" ? "←" : "→"}</span>
             </button>
-            <a href="#catalog">Compare sample objects &amp; currencies ↓</a>
+            <a href="#catalog">{t.heroSecondary} ↓</a>
           </div>
           <div className="formats">
-            <span>STL · OBJ · 3MF</span>
-            <span>PARAMETRIC CAD</span>
-            <span>8 CURRENCIES</span>
-            <b /> Zero-backend browser slicing + CuraEngine API ready
+            <span dir="ltr">STL · OBJ · 3MF</span>
+            <span>{t.tabParametric}</span>
+            <span>8 {t.currencyLabel}</span>
+            <b /> {t.heroFormatNote}
           </div>
         </div>
 
@@ -497,41 +772,45 @@ export default function App() {
           <div className="orbit o2" />
           <div className="hero-sim-card">
             <div className="hero-sim-head">
-              <small>LIVE SIMULATOR SNAPSHOT</small>
-              <span>{estimate?.source === "cura-api" ? "CURA G-CODE" : "BROWSER MESH"}</span>
+              <small>{t.snapshotLabel}</small>
+              <span>
+                {estimate?.source === "cura-api" ? t.engineCura : t.engineBrowser}
+              </span>
             </div>
             <div className="hero-sim-model">
               <strong>{activeModelName}</strong>
-              <span>
+              <span dir="ltr">
                 {estimate
                   ? `${estimate.dims.x.toFixed(1)} × ${estimate.dims.y.toFixed(1)} × ${estimate.dims.z.toFixed(1)} mm · ${estimate.volumeCm3.toFixed(1)} cm³`
-                  : "Loading 3D geometry…"}
+                  : t.loadingGeom}
               </span>
             </div>
             <div className="hero-sim-metrics">
               <div>
-                <small>MATERIAL</small>
-                <b>
+                <small>{t.materialLabel}</small>
+                <b dir="ltr">
                   {material} · {estimate ? `${estimate.weightG.toFixed(1)} g` : "—"}
                 </b>
               </div>
               <div>
-                <small>TIME / LAYERS</small>
+                <small>{t.timeLayersLabel}</small>
                 <b>
                   {estimate
-                    ? `${formatDuration(estimate.printTimeSec)} · ${estimate.layers}L`
+                    ? `${formatDuration(estimate.printTimeSec, lang)} · ${estimate.layers}L`
                     : "—"}
                 </b>
               </div>
             </div>
             <div className="hero-sim-price">
-              <small>INSTANT QUOTE ({currency.code})</small>
-              <strong>
+              <small>
+                {t.instantQuoteLabel} ({currency.code})
+              </small>
+              <strong dir="ltr">
                 {estimate ? formatMoney(estimate.quote.total, currency) : "—"}
               </strong>
             </div>
             <div className="hero-curr-pills">
-              {(["USD", "EUR", "GBP", "IRR"] as CurrencyCode[]).map((code) => (
+              {(["IRR", "USD", "EUR", "GBP"] as CurrencyCode[]).map((code) => (
                 <button
                   type="button"
                   key={code}
@@ -547,64 +826,87 @@ export default function App() {
       </section>
 
       <section className="trustbar">
-        <span>01 / LOAD OR BUILD 3D</span>
-        <span>02 / SIMULATE OVERHANGS</span>
-        <span>03 / SLICE LAYERS</span>
-        <span>04 / MULTI-CURRENCY QUOTE</span>
-        <small>Built on generic_fdm_220 profile · 0.4 mm nozzle · 1.75 mm filament</small>
+        <span>{t.trust1}</span>
+        <span>{t.trust2}</span>
+        <span>{t.trust3}</span>
+        <span>{t.trust4}</span>
+        <small>{t.trustNote}</small>
       </section>
 
       <section className="workspace-section" id="workspace" ref={workspaceRef}>
         <div className="section-head">
           <div>
-            <div className="eyebrow">01 / 3D OBJECT SIMULATOR &amp; WORKSPACE</div>
+            <div className="eyebrow">{t.wsEyebrow}</div>
             <h2>
-              Your 3D object.
+              {t.wsTitleTop}
               <br />
-              <em>Live print physics.</em>
+              <em>{t.wsTitleAccent}</em>
             </h2>
           </div>
           <div className="workspace-head-controls">
+            <div className="currency-strip" role="group" aria-label="View mode">
+              <span className="strip-label">{t.viewModeLabel}</span>
+              <button
+                type="button"
+                className={viewMode === "customer" ? "active" : ""}
+                onClick={() => setViewMode("customer")}
+              >
+                {t.modeCustomer}
+              </button>
+              <button
+                type="button"
+                className={viewMode === "operator" ? "active" : ""}
+                onClick={() => setViewMode("operator")}
+              >
+                {t.modeOperator}
+              </button>
+            </div>
             <div className="currency-strip" role="group" aria-label="Sample currencies">
-              <span className="strip-label">CURRENCY</span>
-              {CURRENCY_LIST.map((c) => (
+              <span className="strip-label">{t.currencyLabel}</span>
+              {orderedCurrencies.map((c) => (
                 <button
                   type="button"
                   key={c.code}
                   className={currencyCode === c.code ? "active" : ""}
                   onClick={() => handleCurrencyChange(c.code)}
-                  title={c.name}
+                  title={CURRENCY_NAMES[lang][c.code]}
                 >
                   {c.code} <em>{c.symbol}</em>
                 </button>
               ))}
             </div>
             <div className="tier-strip" role="group" aria-label="Shop pricing tiers">
-              <span className="strip-label">SHOP TIER</span>
+              <span className="strip-label">{t.tierLabel}</span>
               {(Object.keys(SHOP_TIERS) as ShopTierId[]).map((tid) => (
                 <button
                   type="button"
                   key={tid}
                   className={shopTierId === tid ? "active" : ""}
                   onClick={() => handleTierChange(tid)}
-                  title={SHOP_TIERS[tid].description}
+                  title={TIER_I18N[lang][tid].description}
                 >
-                  {SHOP_TIERS[tid].name} <small>({SHOP_TIERS[tid].leadTime})</small>
+                  {TIER_I18N[lang][tid].name}{" "}
+                  <small>({TIER_I18N[lang][tid].leadTime})</small>
                 </button>
               ))}
             </div>
           </div>
         </div>
 
-        {/* Source Switcher: Sample Objects / Parametric Builder / Upload */}
+        {/* Source Switcher */}
         <div className="source-bar">
           <div className="mode-tabs">
             <button
               type="button"
               className={objectMode === "sample" ? "active" : ""}
-              onClick={() => selectSample(SAMPLE_OBJECTS.find((s) => s.id === activeSampleId) || SAMPLE_OBJECTS[0])}
+              onClick={() =>
+                selectSample(
+                  SAMPLE_OBJECTS.find((s) => s.id === activeSampleId) ||
+                    SAMPLE_OBJECTS[0]
+                )
+              }
             >
-              Sample 3D Objects ({SAMPLE_OBJECTS.length})
+              {t.tabSamples} ({SAMPLE_OBJECTS.length})
             </button>
             <button
               type="button"
@@ -612,54 +914,54 @@ export default function App() {
               onClick={() => {
                 setObjectMode("parametric");
                 setScalePct(100);
+                setUnitMultiplier(1);
                 setRotation({ x: 0, y: 0, z: 0 });
                 setClipEnabled(false);
                 setIsPlayingSim(false);
                 setSimProgress(1);
               }}
             >
-              Parametric 3D Builder
+              {t.tabParametric}
             </button>
             <button
               type="button"
               className={objectMode === "upload" ? "active" : ""}
               onClick={() => fileInputRef.current?.click()}
             >
-              Upload STL / OBJ / 3MF
+              {t.tabUpload}
             </button>
           </div>
 
           <div className="engine-status-wrap">
-            <span className={`engine-pill ${estimate?.source === "cura-api" ? "cura" : ""}`}>
-              <i />
-              {estimate?.source === "cura-api"
-                ? "CURAENGINE G-CODE"
-                : "BROWSER GEOMETRY ENGINE"}
-            </span>
-            <button
-              type="button"
-              className="api-toggle-btn"
-              onClick={() => setShowApiConfig((v) => !v)}
+            <span
+              className={`engine-pill ${estimate?.source === "cura-api" ? "cura" : ""}`}
             >
-              {showApiConfig ? "Hide Slicer API" : "CuraEngine API"}
-            </button>
+              <i />
+              {estimate?.source === "cura-api" ? t.engineCura : t.engineBrowser}
+            </span>
+            {viewMode === "operator" && (
+              <button
+                type="button"
+                className="api-toggle-btn"
+                onClick={() => setShowApiConfig((v) => !v)}
+              >
+                {showApiConfig ? t.apiBtnHide : t.apiBtnShow}
+              </button>
+            )}
           </div>
         </div>
 
-        {showApiConfig && (
+        {showApiConfig && viewMode === "operator" && (
           <div className="api-drawer">
             <div>
-              <b>Optional FastAPI / CuraEngine Endpoint</b>
-              <span>
-                GitHub Pages runs 100% client-side using real mesh geometry math. If you are
-                running the repo&apos;s FastAPI backend locally or on a server, enter its origin
-                to verify quotes with native CuraEngine G-code.
-              </span>
+              <b>{t.apiTitle}</b>
+              <span>{t.apiDesc}</span>
             </div>
             <div className="api-drawer-inputs">
               <input
                 type="url"
-                placeholder="http://localhost:8000 (leave blank for same-origin /api)"
+                dir="ltr"
+                placeholder="http://localhost:8000"
                 value={apiEndpoint}
                 onChange={(e) => setApiEndpoint(e.target.value)}
               />
@@ -668,7 +970,7 @@ export default function App() {
                 disabled={slicingBusy}
                 onClick={sliceWithBackendApi}
               >
-                {slicingBusy ? "Slicing via API…" : "Verify with CuraEngine →"}
+                {slicingBusy ? t.apiSlicing : t.apiVerify}
               </button>
             </div>
             {apiStatusNote && <p className="api-note">{apiStatusNote}</p>}
@@ -683,6 +985,7 @@ export default function App() {
                 ? estimatePrintFromGeometry(sAnalysis, printConfig, costConfig)
                 : null;
               const isSelected = activeSampleId === s.id;
+              const sMeta = SAMPLE_I18N[lang][s.id];
               return (
                 <button
                   type="button"
@@ -691,15 +994,17 @@ export default function App() {
                   onClick={() => selectSample(s)}
                 >
                   <div className="sample-chip-top">
-                    <b>{s.name}</b>
-                    <span>{sEst ? formatMoney(sEst.quote.total, currency) : "…"}</span>
+                    <b>{sMeta?.name || s.name}</b>
+                    <span dir="ltr">
+                      {sEst ? formatMoney(sEst.quote.total, currency) : "…"}
+                    </span>
                   </div>
                   <div className="sample-chip-meta">
-                    <small>{s.category}</small>
-                    <small>
+                    <small>{sMeta?.category || s.category}</small>
+                    <small dir="ltr">
                       {sAnalysis
-                        ? `${sAnalysis.dims.x.toFixed(0)}×${sAnalysis.dims.y.toFixed(0)}×${sAnalysis.dims.z.toFixed(0)} mm`
-                        : "Loading"}
+                        ? `${sAnalysis.dims.x.toFixed(0)}×${sAnalysis.dims.y.toFixed(0)}×${sAnalysis.dims.z.toFixed(0)}`
+                        : "…"}
                     </small>
                   </div>
                 </button>
@@ -712,26 +1017,21 @@ export default function App() {
           <div className="parametric-bar">
             <div className="param-kinds">
               {(
-                [
-                  ["bracket", "Cantilever Bracket"],
-                  ["enclosure", "Hollow Enclosure"],
-                  ["cylinder", "Flanged Cylinder"],
-                  ["torus", "Precision Torus"],
-                ] as [ParametricKind, string][]
-              ).map(([kind, label]) => (
+                ["bracket", "enclosure", "cylinder", "torus"] as ParametricKind[]
+              ).map((kind) => (
                 <button
                   type="button"
                   key={kind}
                   className={parametric.kind === kind ? "active" : ""}
                   onClick={() => setParametric((p) => ({ ...p, kind }))}
                 >
-                  {label}
+                  {PARAMETRIC_NAMES[lang][kind]}
                 </button>
               ))}
             </div>
             <div className="param-sliders">
               <label>
-                Width <output>{parametric.width} mm</output>
+                {t.paramWidth} <output dir="ltr">{parametric.width} mm</output>
                 <input
                   type="range"
                   min={20}
@@ -743,7 +1043,7 @@ export default function App() {
                 />
               </label>
               <label>
-                Depth <output>{parametric.depth} mm</output>
+                {t.paramDepth} <output dir="ltr">{parametric.depth} mm</output>
                 <input
                   type="range"
                   min={20}
@@ -755,7 +1055,7 @@ export default function App() {
                 />
               </label>
               <label>
-                Height <output>{parametric.height} mm</output>
+                {t.paramHeight} <output dir="ltr">{parametric.height} mm</output>
                 <input
                   type="range"
                   min={15}
@@ -767,7 +1067,7 @@ export default function App() {
                 />
               </label>
               <label>
-                Wall / Thick <output>{parametric.wall} mm</output>
+                {t.paramWall} <output dir="ltr">{parametric.wall} mm</output>
                 <input
                   type="range"
                   min={2}
@@ -783,7 +1083,7 @@ export default function App() {
                 className="export-stl-btn"
                 onClick={downloadParametricStl}
               >
-                Export .STL ↓
+                {t.exportStl}
               </button>
             </div>
           </div>
@@ -792,6 +1092,7 @@ export default function App() {
         <div className="workspace">
           <div
             className="stage"
+            dir="ltr"
             onDragOver={(e) => {
               e.preventDefault();
               setDragActive(true);
@@ -804,35 +1105,43 @@ export default function App() {
               if (f) handleFileUpload(f);
             }}
           >
-            <PrintSimulator3D
-              file={objectMode === "parametric" ? null : activeFile}
-              parametricGeometry={parametricGeometry}
-              scalePct={scalePct}
-              rotation={rotation}
-              materialId={material}
-              filamentHex={filamentHex}
-              wireframe={wireframe}
-              showOverhangs={showOverhangs}
-              supportAngle={supportAngle}
-              supportsEnabled={supports}
-              supportPillars={estimate?.supportPillars || []}
-              clipEnabled={clipEnabled}
-              clipHeightMm={clipHeightMm}
-              autoRotate={autoRotate}
-              cameraResetNonce={cameraResetNonce}
-              onAnalysis={setAnalysis}
-              onLoadError={setLoadError}
-            />
+            <Suspense
+              fallback={<div className="stage-loading">{t.loadingGeom}</div>}
+            >
+              <PrintSimulator3D
+                file={objectMode === "parametric" ? null : activeFile}
+                parametricGeometry={parametricGeometry}
+                scalePct={scalePct}
+                unitMultiplier={unitMultiplier}
+                rotation={rotation}
+                materialId={material}
+                filamentHex={filamentHex}
+                wireframe={wireframe}
+                showOverhangs={showOverhangs}
+                supportAngle={supportAngle}
+                supportsEnabled={supports}
+                supportPillars={estimate?.supportPillars || []}
+                clipEnabled={clipEnabled}
+                clipHeightMm={clipHeightMm}
+                autoRotate={autoRotate}
+                cameraResetNonce={cameraResetNonce}
+                onAnalysis={setAnalysis}
+                onOrientationCandidates={setOrientationCandidates}
+                onLoadError={(err) => setLoadError(err ? t.parseError : null)}
+              />
+            </Suspense>
 
             <input
               ref={fileInputRef}
               hidden
               type="file"
               accept=".stl,.obj,.3mf"
-              onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0])}
+              onChange={(e) =>
+                e.target.files?.[0] && handleFileUpload(e.target.files[0])
+              }
             />
 
-            {dragActive && <div className="drop">DROP STL / OBJ / 3MF TO SIMULATE</div>}
+            {dragActive && <div className="drop">{t.dropPrompt}</div>}
 
             {loadError && <div className="stage-error">{loadError}</div>}
 
@@ -843,31 +1152,25 @@ export default function App() {
                 <span>
                   {estimate
                     ? `${estimate.volumeCm3.toFixed(2)} cm³ · ${estimate.triangles.toLocaleString()} tris`
-                    : "Analyzing mesh…"}
+                    : t.analyzingMesh}
                 </span>
               </div>
               {estimate && (
                 <div
                   className={`fit-pill ${
-                    estimate.dims.x <= BUILD_VOLUME_MM.x &&
-                    estimate.dims.z <= BUILD_VOLUME_MM.y &&
-                    estimate.dims.y <= BUILD_VOLUME_MM.z
-                      ? "ok"
-                      : "warn"
+                    !estimate.flags.exceedsBed ? "ok" : "warn"
                   }`}
                 >
-                  {estimate.dims.x <= BUILD_VOLUME_MM.x &&
-                  estimate.dims.z <= BUILD_VOLUME_MM.y &&
-                  estimate.dims.y <= BUILD_VOLUME_MM.z
-                    ? `FITS ${BUILD_VOLUME_MM.x}×${BUILD_VOLUME_MM.y}×${BUILD_VOLUME_MM.z}`
-                    : "EXCEEDS BUILD BED"}
+                  {!estimate.flags.exceedsBed
+                    ? `${t.fitsBed} ${BUILD_VOLUME_MM.x}×${BUILD_VOLUME_MM.y}×${BUILD_VOLUME_MM.z}`
+                    : t.exceedsBed}
                 </div>
               )}
             </div>
 
-            {/* Top-right Transform & Filament Swatches */}
+            {/* Top-right Transform, Units & Filament Swatches */}
             <div className="stage-hud-right">
-              <div className="swatch-row" title="Simulated filament color">
+              <div className="swatch-row">
                 {FILAMENT_COLORS.map((fc) => (
                   <button
                     type="button"
@@ -882,35 +1185,56 @@ export default function App() {
               </div>
               <div className="transform-box">
                 <label className="scale-inline">
-                  <span>SCALE {scalePct}%</span>
+                  <span>
+                    {t.scaleLabel} {scalePct}%
+                  </span>
                   <input
                     type="range"
-                    min={25}
-                    max={250}
+                    min={10}
+                    max={300}
                     step={5}
                     value={scalePct}
                     onChange={(e) => setScalePct(+e.target.value)}
                   />
                 </label>
+                <div className="unit-row" title={t.unitLabel}>
+                  {(
+                    [
+                      [1, "mm"],
+                      [10, "cm"],
+                      [25.4, "in"],
+                      [1000, "m"],
+                    ] as [number, string][]
+                  ).map(([mult, lbl]) => (
+                    <button
+                      type="button"
+                      key={lbl}
+                      className={unitMultiplier === mult ? "active" : ""}
+                      onClick={() => setUnitMultiplier(mult)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
                 <div className="rotate-row">
-                  <button type="button" onClick={() => rotateAxis("x")} title="Rotate 90° around X">
-                    ↻ X
+                  <button type="button" onClick={() => rotateAxis("x")}>
+                    {t.rotateX}
                   </button>
-                  <button type="button" onClick={() => rotateAxis("y")} title="Rotate 90° around Y">
-                    ↻ Y
+                  <button type="button" onClick={() => rotateAxis("y")}>
+                    {t.rotateY}
                   </button>
-                  <button type="button" onClick={() => rotateAxis("z")} title="Rotate 90° around Z">
-                    ↻ Z
+                  <button type="button" onClick={() => rotateAxis("z")}>
+                    {t.rotateZ}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setScalePct(100);
+                      setUnitMultiplier(1);
                       setRotation({ x: 0, y: 0, z: 0 });
                     }}
-                    title="Reset transform"
                   >
-                    1:1
+                    {t.resetTransform}
                   </button>
                 </div>
               </div>
@@ -922,9 +1246,8 @@ export default function App() {
                 type="button"
                 className={`play-btn ${isPlayingSim ? "playing" : ""}`}
                 onClick={togglePlaySimulation}
-                title="Animate layer-by-layer 3D print simulation"
               >
-                {isPlayingSim ? "❚❚ PAUSE" : "▶ SIMULATE PRINT"}
+                {isPlayingSim ? t.pauseSim : t.playSim}
               </button>
               <button
                 type="button"
@@ -937,7 +1260,7 @@ export default function App() {
                   });
                 }}
               >
-                {clipEnabled ? "LAYER CUT: ON" : "LAYER CUT: OFF"}
+                {clipEnabled ? t.layerCutOn : t.layerCutOff}
               </button>
               <input
                 type="range"
@@ -963,7 +1286,9 @@ export default function App() {
                       <span>{(estimate.weightG * simProgress).toFixed(1)}g</span>
                     </>
                   ) : (
-                    <span>{estimate.layers} layers ready</span>
+                    <span>
+                      {estimate.layers} {t.layersReady}
+                    </span>
                   )
                 ) : (
                   <span>—</span>
@@ -974,34 +1299,37 @@ export default function App() {
             {/* Bottom-left View Toggles */}
             <div className="stage-tools">
               <button type="button" onClick={() => fileInputRef.current?.click()}>
-                UPLOAD MODEL
+                {t.btnUpload}
               </button>
               <button
                 type="button"
                 className={wireframe ? "on" : ""}
                 onClick={() => setWireframe((v) => !v)}
               >
-                {wireframe ? "SOLID" : "WIREFRAME"}
+                {wireframe ? t.btnSolid : t.btnWireframe}
               </button>
               <button
                 type="button"
                 className={showOverhangs ? "on" : ""}
                 onClick={() => setShowOverhangs((v) => !v)}
               >
-                OVERHANGS {estimate && estimate.overhangAreaCm2 > 0.1 ? `(${estimate.overhangAreaCm2.toFixed(1)} cm²)` : ""}
+                {t.btnOverhangs}{" "}
+                {estimate && estimate.overhangAreaCm2 > 0.1
+                  ? `(${estimate.overhangAreaCm2.toFixed(1)} cm²)`
+                  : ""}
               </button>
               <button
                 type="button"
                 className={autoRotate ? "on" : ""}
                 onClick={() => setAutoRotate((v) => !v)}
               >
-                ORBIT
+                {t.btnOrbit}
               </button>
               <button
                 type="button"
                 onClick={() => setCameraResetNonce((n) => n + 1)}
               >
-                FIT VIEW
+                {t.btnFit}
               </button>
             </div>
 
@@ -1013,10 +1341,10 @@ export default function App() {
                 </b>
                 <span>
                   {estimate.supportPillars.length > 0 && supports
-                    ? `${estimate.supportPillars.length} support struts · +${estimate.supportWeightG.toFixed(1)}g`
+                    ? `${estimate.supportPillars.length} ${t.supportStrutsNote} · +${estimate.supportWeightG.toFixed(1)}g`
                     : showOverhangs
-                    ? "Coral = overhangs > threshold"
-                    : "Drag to orbit · Scroll to zoom"}
+                    ? t.overhangHint
+                    : t.orbitHint}
                 </span>
               </div>
             )}
@@ -1024,63 +1352,107 @@ export default function App() {
 
           <aside className="controls">
             <div className="panel-title">
-              <b>PRINT SETTINGS</b>
-              <small>
+              <b>{t.printSettingsTitle}</b>
+              <small dir="ltr">
                 {MATERIALS[material].density} g/cm³ · {MATERIALS[material].nozzleTemp}°C
               </small>
             </div>
 
             <label>
-              Material
+              {t.materialField}
               <select
                 value={material}
                 onChange={(e) => handleMaterialChange(e.target.value as MaterialId)}
               >
                 {(Object.keys(MATERIALS) as MaterialId[]).map((m) => (
                   <option key={m} value={m}>
-                    {MATERIALS[m].name}
+                    {MATERIAL_I18N[lang][m].name}
                   </option>
                 ))}
               </select>
             </label>
 
-            <label>
-              Layer height <output>{layerHeight.toFixed(2)} mm</output>
-              <input
-                type="range"
-                min={0.08}
-                max={0.28}
-                step={0.02}
-                value={layerHeight}
-                onChange={(e) => setLayerHeight(+e.target.value)}
-              />
-            </label>
+            {viewMode === "customer" ? (
+              <div className="quality-pill-grid">
+                <span>{t.qualityPresetField}</span>
+                <div>
+                  <button
+                    type="button"
+                    className={activeQualityPreset === "draft" ? "active" : ""}
+                    onClick={() => {
+                      setLayerHeight(0.28);
+                      setInfill(15);
+                      setWalls(2);
+                    }}
+                  >
+                    {t.tierDraft}
+                  </button>
+                  <button
+                    type="button"
+                    className={activeQualityPreset === "standard" ? "active" : ""}
+                    onClick={() => {
+                      setLayerHeight(0.2);
+                      setInfill(20);
+                      setWalls(3);
+                    }}
+                  >
+                    {t.tierStandard}
+                  </button>
+                  <button
+                    type="button"
+                    className={activeQualityPreset === "fine" ? "active" : ""}
+                    onClick={() => {
+                      setLayerHeight(0.12);
+                      setInfill(30);
+                      setWalls(4);
+                    }}
+                  >
+                    {t.tierFine}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <label>
+                  {t.layerHeightField}{" "}
+                  <output dir="ltr">{layerHeight.toFixed(2)} mm</output>
+                  <input
+                    type="range"
+                    min={0.08}
+                    max={0.28}
+                    step={0.02}
+                    value={layerHeight}
+                    onChange={(e) => setLayerHeight(+e.target.value)}
+                  />
+                </label>
 
-            <label>
-              Infill density <output>{infill}%</output>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={infill}
-                onChange={(e) => setInfill(+e.target.value)}
-              />
-            </label>
+                <label>
+                  {t.infillField} <output dir="ltr">{infill}%</output>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={infill}
+                    onChange={(e) => setInfill(+e.target.value)}
+                  />
+                </label>
 
-            <label>
-              Wall perimeters <output>{walls}</output>
-              <input
-                type="range"
-                min={1}
-                max={8}
-                value={walls}
-                onChange={(e) => setWalls(+e.target.value)}
-              />
-            </label>
+                <label>
+                  {t.wallsField} <output dir="ltr">{walls}</output>
+                  <input
+                    type="range"
+                    min={1}
+                    max={8}
+                    value={walls}
+                    onChange={(e) => setWalls(+e.target.value)}
+                  />
+                </label>
+              </>
+            )}
 
             <div className="toggle">
-              <span>Automatic supports</span>
+              <span>{t.autoSupportsField}</span>
               <button
                 type="button"
                 className={supports ? "on" : ""}
@@ -1091,79 +1463,112 @@ export default function App() {
               </button>
             </div>
 
-            <label>
-              Support overhang angle <output>{supportAngle}°</output>
-              <input
-                type="range"
-                min={35}
-                max={75}
-                step={5}
-                value={supportAngle}
-                onChange={(e) => setSupportAngle(+e.target.value)}
-              />
-            </label>
+            {viewMode === "operator" && (
+              <label>
+                {t.supportAngleField} <output dir="ltr">{supportAngle}°</output>
+                <input
+                  type="range"
+                  min={35}
+                  max={75}
+                  step={5}
+                  value={supportAngle}
+                  onChange={(e) => setSupportAngle(+e.target.value)}
+                />
+              </label>
+            )}
 
             <div className="rule" />
 
             <div className="panel-title">
-              <b>COST MODEL ({currency.code})</b>
-              <button
-                type="button"
-                className="reset-rates-btn"
-                onClick={() => syncRates(currencyCode, material, shopTierId)}
-              >
-                Reset defaults
-              </button>
+              <b>
+                {t.costModelTitle} ({currency.code})
+              </b>
+              {viewMode === "operator" && (
+                <button
+                  type="button"
+                  className="reset-rates-btn"
+                  onClick={() => syncRates(currencyCode, material, shopTierId)}
+                >
+                  {t.resetDefaults}
+                </button>
+              )}
             </div>
 
-            <div className="two-col">
+            {viewMode === "customer" ? (
               <label>
-                Quantity
+                {t.quantityField}
                 <input
                   type="number"
+                  dir="ltr"
                   min={1}
                   max={250}
                   value={quantity}
                   onChange={(e) => setQuantity(Math.max(1, +e.target.value || 1))}
                 />
               </label>
-              <label>
-                Filament / kg
-                <input
-                  type="number"
-                  min={0}
-                  step={currency.decimals === 0 ? 1000 : 0.5}
-                  value={filamentPerKg}
-                  onChange={(e) => setFilamentPerKg(Math.max(0, +e.target.value || 0))}
-                />
-              </label>
-            </div>
+            ) : (
+              <>
+                <div className="two-col">
+                  <label>
+                    {t.quantityField}
+                    <input
+                      type="number"
+                      dir="ltr"
+                      min={1}
+                      max={250}
+                      value={quantity}
+                      onChange={(e) => setQuantity(Math.max(1, +e.target.value || 1))}
+                    />
+                  </label>
+                  <label>
+                    {t.filamentKgField}
+                    <input
+                      type="number"
+                      dir="ltr"
+                      min={0}
+                      step={currency.decimals === 0 ? 1000 : 0.5}
+                      value={filamentPerKg}
+                      onChange={(e) =>
+                        setFilamentPerKg(Math.max(0, +e.target.value || 0))
+                      }
+                    />
+                  </label>
+                </div>
 
-            <div className="two-col">
-              <label>
-                Machine / hour
-                <input
-                  type="number"
-                  min={0}
-                  step={currency.decimals === 0 ? 1000 : 0.25}
-                  value={machinePerHour}
-                  onChange={(e) => setMachinePerHour(Math.max(0, +e.target.value || 0))}
-                />
-              </label>
-              <label>
-                Setup &amp; labor
-                <input
-                  type="number"
-                  min={0}
-                  step={currency.decimals === 0 ? 1000 : 0.5}
-                  value={labor}
-                  onChange={(e) => setLabor(Math.max(0, +e.target.value || 0))}
-                />
-              </label>
-            </div>
+                <div className="two-col">
+                  <label>
+                    {t.machineHrField}
+                    <input
+                      type="number"
+                      dir="ltr"
+                      min={0}
+                      step={currency.decimals === 0 ? 1000 : 0.25}
+                      value={machinePerHour}
+                      onChange={(e) =>
+                        setMachinePerHour(Math.max(0, +e.target.value || 0))
+                      }
+                    />
+                  </label>
+                  <label>
+                    {t.laborField}
+                    <input
+                      type="number"
+                      dir="ltr"
+                      min={0}
+                      step={currency.decimals === 0 ? 1000 : 0.5}
+                      value={labor}
+                      onChange={(e) => setLabor(Math.max(0, +e.target.value || 0))}
+                    />
+                  </label>
+                </div>
+              </>
+            )}
 
             <div className="toggle">
-              <span>Include delivery ({formatMoney(delivery, currency)})</span>
+              <span>
+                {t.includeDelivery} (
+                <span dir="ltr">{formatMoney(delivery, currency)}</span>)
+              </span>
               <button
                 type="button"
                 className={deliveryEnabled ? "on" : ""}
@@ -1174,11 +1579,12 @@ export default function App() {
               </button>
             </div>
 
-            {deliveryEnabled && (
+            {deliveryEnabled && viewMode === "operator" && (
               <label>
-                Delivery fee
+                {t.deliveryFeeField}
                 <input
                   type="number"
+                  dir="ltr"
                   min={0}
                   step={currency.decimals === 0 ? 1000 : 0.5}
                   value={delivery}
@@ -1187,16 +1593,18 @@ export default function App() {
               </label>
             )}
 
-            <label>
-              Profit markup <output>{markup}%</output>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={markup}
-                onChange={(e) => setMarkup(+e.target.value)}
-              />
-            </label>
+            {viewMode === "operator" && (
+              <label>
+                {t.markupField} <output dir="ltr">{markup}%</output>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={markup}
+                  onChange={(e) => setMarkup(+e.target.value)}
+                />
+              </label>
+            )}
 
             <button
               type="button"
@@ -1204,56 +1612,75 @@ export default function App() {
               onClick={addCurrentToSavedQuotes}
               disabled={!estimate}
             >
-              + ADD QUOTE ({estimate ? formatMoney(estimate.quote.total, currency) : "—"})
+              {t.addQuoteBtn} (
+              <span dir="ltr">
+                {estimate ? formatMoney(estimate.quote.total, currency) : "—"}
+              </span>
+              )
             </button>
           </aside>
         </div>
 
         <div className="metrics">
           <div>
-            <small>PRINT TIME</small>
-            <strong>{estimate ? formatDuration(estimate.printTimeSec) : "—"}</strong>
-            <span>
-              {estimate
-                ? `${quantity > 1 ? `×${quantity} total: ${formatDuration(estimate.printTimeSec * quantity)}` : "from layer toolpath model"}`
-                : "awaiting geometry"}
-            </span>
-          </div>
-          <div>
-            <small>FILAMENT MASS</small>
-            <strong>{estimate ? `${estimate.weightG.toFixed(1)} g` : "—"}</strong>
-            <span>
-              {estimate
-                ? `${estimate.modelWeightG.toFixed(1)}g part + ${estimate.supportWeightG.toFixed(1)}g support · ${estimate.filamentMeters.toFixed(1)}m`
-                : "model + support extrusion"}
-            </span>
-          </div>
-          <div>
-            <small>VOLUME &amp; LAYERS</small>
+            <small>{t.metricTime}</small>
             <strong>
+              {estimate ? formatDuration(estimate.printTimeSec, lang) : "—"}
+            </strong>
+            <span>
+              {estimate
+                ? quantity > 1
+                  ? `×${quantity}: ${formatDuration(estimate.printTimeSec * quantity, lang)}`
+                  : t.fromToolpath
+                : t.awaitingGeom}
+            </span>
+          </div>
+          <div>
+            <small>{t.metricMass}</small>
+            <strong dir="ltr">
+              {estimate ? `${estimate.weightG.toFixed(1)} g` : "—"}
+            </strong>
+            <span dir="ltr">
+              {estimate
+                ? `${estimate.modelWeightG.toFixed(1)}g + ${estimate.supportWeightG.toFixed(1)}g sup · ${estimate.filamentMeters.toFixed(1)}m`
+                : "—"}
+            </span>
+          </div>
+          <div>
+            <small>{t.metricVolume}</small>
+            <strong dir="ltr">
               {estimate ? `${estimate.volumeCm3.toFixed(1)} cm³` : "—"}
             </strong>
             <span>
               {estimate
-                ? `${estimate.layers} layers @ ${layerHeight.toFixed(2)}mm`
-                : "watertight divergence volume"}
+                ? `${estimate.layers} L @ ${layerHeight.toFixed(2)}mm · ${t.watertightNote}`
+                : "—"}
             </span>
           </div>
           <div className="price">
-            <small>CUSTOMER QUOTE ({currency.code})</small>
-            <strong>{estimate ? formatMoney(estimate.quote.total, currency) : "—"}</strong>
+            <small>
+              {t.metricQuote} ({currency.code})
+            </small>
+            <strong dir="ltr">
+              {estimate ? formatMoney(estimate.quote.total, currency) : "—"}
+            </strong>
             <span>
               {estimate && quantity > 1
-                ? `${formatMoney(estimate.quote.unitPrice, currency)} / unit · ${SHOP_TIERS[shopTierId].name}`
-                : `${SHOP_TIERS[shopTierId].name} · incl. ${markup}% margin`}
+                ? `${formatMoney(estimate.quote.unitPrice, currency)} ${t.perUnitSuffix} · ${TIER_I18N[lang][shopTierId].name}`
+                : viewMode === "customer"
+                ? `${TIER_I18N[lang][shopTierId].name} · ${t.customerLeadNote} ${TIER_I18N[lang][shopTierId].leadTime}`
+                : `${TIER_I18N[lang][shopTierId].name} · ${t.inclMargin} ${markup}%`}
             </span>
           </div>
         </div>
 
         <QuoteBreakdown
+          lang={lang}
+          viewMode={viewMode}
           modelName={activeModelName}
           analysis={analysis}
           estimate={estimate}
+          autoOrient={autoOrientSuggestion}
           printConfig={printConfig}
           costConfig={costConfig}
           currency={currency}
@@ -1263,6 +1690,9 @@ export default function App() {
             setInfill(inf);
             setWalls(w);
           }}
+          onApplyAutoOrient={(rot) => setRotation(rot)}
+          onScaleToFit={handleScaleToFit}
+          onApplyUnitMultiplier={(mult) => setUnitMultiplier(mult)}
           onAddSavedQuote={addCurrentToSavedQuotes}
           onRemoveSavedQuote={(id) =>
             setSavedQuotes((prev) => prev.filter((item) => item.id !== id))
@@ -1272,6 +1702,7 @@ export default function App() {
       </section>
 
       <SampleCatalogSection
+        lang={lang}
         sampleAnalyses={sampleAnalyses}
         activeSampleId={objectMode === "sample" ? activeSampleId : null}
         printConfig={printConfig}
@@ -1283,94 +1714,73 @@ export default function App() {
       />
 
       <section className="process" id="process">
-        <div className="eyebrow">03 / ACCURATE PRICING PHYSICS</div>
+        <div className="eyebrow">{t.processEyebrow}</div>
         <h2>
-          Every quote stems from
+          {t.processTitleTop}
           <br />
-          <em>actual 3D geometry.</em>
+          <em>{t.processTitleAccent}</em>
         </h2>
         <div className="cards">
           <article>
             <span>01</span>
-            <h3>Exact Triangle Volume &amp; Area</h3>
-            <p>
-              Instead of guessing from bounding boxes, 3DPRICE integrates signed
-              tetrahedrons across every STL/OBJ/3MF facet, decomposing outer perimeters,
-              top/bottom caps, and interior infill.
-            </p>
+            <h3>{t.card1Title}</h3>
+            <p>{t.card1Body}</p>
           </article>
           <article>
             <span>02</span>
-            <h3>Spatial Overhang &amp; Support Raycast</h3>
-            <p>
-              Downward-facing triangles steeper than your support threshold project onto
-              a 36×36 spatial column grid to detect air gaps above the bed or lower part
-              surfaces—adding realistic support mass and visual struts.
-            </p>
+            <h3>{t.card2Title}</h3>
+            <p>{t.card2Body}</p>
           </article>
           <article>
             <span>03</span>
-            <h3>Dual Browser + CuraEngine Architecture</h3>
-            <p>
-              On GitHub Pages, the browser simulator delivers instant quotes with zero
-              server latency. Behind Cloudflare Workers or local FastAPI,{" "}
-              <code>/api/slice</code> upgrades estimates to authoritative CuraEngine G-code.
-            </p>
+            <h3>{t.card3Title}</h3>
+            <p>{t.card3Body}</p>
           </article>
         </div>
       </section>
 
       <section className="business" id="business">
         <div>
-          <div className="eyebrow">04 / ARCHITECTURE &amp; DEPLOYMENT</div>
+          <div className="eyebrow">{t.archEyebrow}</div>
           <h2>
-            Static demo precision.
+            {t.archTitleTop}
             <br />
-            <em>Production slicer ready.</em>
+            <em>{t.archTitleAccent}</em>
           </h2>
-          <p>
-            The pricing formula in the browser matches{" "}
-            <code>backend/app/main.py</code> and{" "}
-            <code>generic_fdm_220.json</code> (220×220×250 mm bed, 0.4 mm nozzle, 1.75
-            mm filament):{" "}
-            <code>
-              (material + machine + labor + delivery) × (1 + markup / 100)
-            </code>
-            .
-          </p>
+          <p>{t.archBody}</p>
           <button type="button" className="link-btn" onClick={scrollToWorkspace}>
-            Try another model in simulator →
+            {t.archCta}
           </button>
         </div>
         <div className="flow">
           <div>
-            <b>GEOMETRY</b>
-            <span>STL / OBJ / 3MF or Parametric CAD → Volume &amp; Surface Area</span>
+            <b>{t.flow1Key}</b>
+            <span>{t.flow1Val}</span>
           </div>
           <div>
-            <b>SIMULATE</b>
-            <span>Scale · Rotate 90° · Overhang Angles · Layer-by-Layer Clip</span>
+            <b>{t.flow2Key}</b>
+            <span>{t.flow2Val}</span>
           </div>
           <div>
-            <b>SLICE</b>
-            <span>Browser Toolpath Estimator or FastAPI + CuraEngine G-code</span>
+            <b>{t.flow3Key}</b>
+            <span>{t.flow3Val}</span>
           </div>
           <div>
-            <b>PRICE</b>
-            <span>8 Currencies · Shop Tiers · Batch Quantity · Exportable Quotes</span>
+            <b>{t.flow4Key}</b>
+            <span>{t.flow4Val}</span>
           </div>
         </div>
       </section>
 
       <section className="cta">
-        <div className="eyebrow">READY WHEN YOU ARE</div>
+        <div className="eyebrow">{t.ctaEyebrow}</div>
         <h2>
-          Drop a 3D model.
+          {t.ctaTitleTop}
           <br />
-          <em>Watch the price explain itself.</em>
+          <em>{t.ctaTitleAccent}</em>
         </h2>
         <button type="button" onClick={scrollToWorkspace}>
-          Open 3D Simulator →
+          {t.ctaBtn}
         </button>
       </section>
 
@@ -1379,11 +1789,11 @@ export default function App() {
           <span>PC</span>
           <b>PrintCost</b>
         </div>
-        <p>3DPRICE — Open-source 3D printing simulator &amp; quotation engine.</p>
+        <p>{t.footerDesc}</p>
         <div>
-          <a href="#workspace">Simulator</a>
-          <a href="#catalog">Sample Matrix</a>
-          <a href="#process">Pricing Physics</a>
+          <a href="#workspace">{t.navSimulator}</a>
+          <a href="#catalog">{t.navCatalog}</a>
+          <a href="#process">{t.navProcess}</a>
           <a
             href="https://github.com/aliaslany/3DPRICE"
             target="_blank"

@@ -1,7 +1,7 @@
-@import url("https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&family=Vazirmatn:wght@400;500;600;700;800&display=swap");
 
 :root {
-  font-family: Manrope, system-ui, sans-serif;
+  font-family: "Vazirmatn", Manrope, system-ui, sans-serif;
   color: #f3f1f8;
   background: #07080b;
   font-synthesis: none;
@@ -13,6 +13,7 @@
   --mint: #6ce5c1;
   --coral: #ff6b57;
   --panel: #0d0e13;
+  --mono: "DM Mono", "Vazirmatn", monospace;
 }
 
 * {
@@ -89,22 +90,48 @@ code {
 
 .brand em {
   font-style: normal;
-  font: 500 9px "DM Mono", monospace;
+  font: 500 9px var(--mono);
   color: #7d798c;
-  border-left: 1px solid #2b2c36;
-  padding-left: 10px;
+  border-inline-start: 1px solid #2b2c36;
+  padding-inline-start: 10px;
 }
 
 .nav nav {
   display: flex;
-  gap: 26px;
-  margin-left: auto;
-  font: 10px "DM Mono", monospace;
+  gap: 24px;
+  margin-inline-start: auto;
+  font: 11px var(--mono);
   color: #848190;
 }
 
 .nav nav a:hover {
   color: var(--accent-bright);
+}
+
+.nav-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lang-switch {
+  display: inline-flex;
+  border: 1px solid #2b2c38;
+  background: #101117;
+  padding: 2px;
+}
+
+.lang-switch button {
+  border: 0;
+  background: transparent;
+  color: #8b879a;
+  padding: 6px 9px;
+  font: 600 10px var(--mono);
+}
+
+.lang-switch button.active {
+  background: #23203b;
+  color: #f4f2fc;
 }
 
 .nav-cta,
@@ -113,7 +140,7 @@ code {
   background: var(--accent);
   color: #09080f;
   padding: 11px 16px;
-  font: 600 10px "DM Mono", monospace;
+  font: 600 11px var(--mono);
   letter-spacing: 0.04em;
   transition: background 0.15s ease;
 }
@@ -125,7 +152,7 @@ code {
 
 .nav-cta span,
 .primary span {
-  margin-left: 8px;
+  margin-inline-start: 8px;
 }
 
 /* Hero */
@@ -152,7 +179,7 @@ code {
   border-radius: 50%;
   background: var(--mint);
   box-shadow: 0 0 12px var(--mint);
-  margin-right: 8px;
+  margin-inline-end: 8px;
   vertical-align: middle;
 }
 
@@ -370,7 +397,7 @@ h2 em {
 }
 
 .trustbar small {
-  text-align: right;
+  text-align: end;
   color: #6b6875;
 }
 
@@ -428,10 +455,10 @@ h2 em {
 }
 
 .strip-label {
-  font: 9px "DM Mono", monospace;
+  font: 9px var(--mono);
   color: #6f6c7b;
   letter-spacing: 0.1em;
-  margin-right: 4px;
+  margin-inline-end: 4px;
 }
 
 .currency-strip button,
@@ -440,7 +467,7 @@ h2 em {
   border: 1px solid #272834;
   color: #a6a2b5;
   padding: 6px 10px;
-  font: 10px "DM Mono", monospace;
+  font: 10px var(--mono);
   transition: border-color 0.15s, background 0.15s;
 }
 
@@ -448,7 +475,7 @@ h2 em {
 .tier-strip button small {
   font-style: normal;
   color: #777485;
-  margin-left: 3px;
+  margin-inline-start: 3px;
 }
 
 .currency-strip button.active,
@@ -591,10 +618,10 @@ h2 em {
 }
 
 .sample-chip {
-  text-align: left;
+  text-align: start;
   background: transparent;
   border: 0;
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
   padding: 12px 14px;
   color: #d7d3e4;
   display: flex;
@@ -604,7 +631,7 @@ h2 em {
 }
 
 .sample-chip:last-child {
-  border-right: 0;
+  border-inline-end: 0;
 }
 
 .sample-chip:hover {
@@ -730,6 +757,15 @@ h2 em {
 .viewer-canvas {
   position: absolute;
   inset: 0;
+}
+
+.stage-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font: 12px var(--mono);
+  color: #9e9aad;
 }
 
 .drop {
@@ -863,10 +899,25 @@ h2 em {
   accent-color: var(--accent);
 }
 
+.unit-row,
 .rotate-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 4px;
+}
+
+.unit-row button {
+  background: #101118;
+  border: 1px solid #262734;
+  color: #8b879a;
+  padding: 4px 0;
+  font: 9px var(--mono);
+}
+
+.unit-row button.active {
+  border-color: var(--mint);
+  color: var(--mint);
+  background: #0e1d18;
 }
 
 .rotate-row button {
@@ -986,10 +1037,38 @@ h2 em {
 .controls {
   padding: 20px 22px;
   background: var(--panel);
-  border-left: 1px solid var(--line);
+  border-inline-start: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   gap: 13px;
+}
+
+.quality-pill-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  color: #9b98a6;
+  font-size: 11px;
+}
+
+.quality-pill-grid > div {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.quality-pill-grid button {
+  border: 1px solid #2a2b37;
+  background: #13141c;
+  color: #a6a2b5;
+  padding: 8px 6px;
+  font: 10px var(--mono);
+}
+
+.quality-pill-grid button.active {
+  border-color: var(--accent);
+  background: #211d38;
+  color: #f4f2fc;
 }
 
 .panel-title {
@@ -1021,10 +1100,9 @@ h2 em {
 }
 
 .controls output {
-  float: right;
-  margin-left: auto;
+  margin-inline-start: auto;
   color: var(--accent-bright);
-  font: 10px "DM Mono", monospace;
+  font: 10px var(--mono);
 }
 
 .controls select,
@@ -1058,6 +1136,7 @@ h2 em {
 }
 
 .toggle button {
+  direction: ltr;
   width: 37px;
   height: 20px;
   border: 1px solid #353641;
@@ -1119,7 +1198,7 @@ h2 em {
 
 .metrics > div {
   padding: 20px 22px;
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
 }
 
 .metrics > div:last-child {
@@ -1159,6 +1238,47 @@ h2 em {
   gap: 16px;
 }
 
+.auto-orient-banner {
+  border: 1px solid #2b5446;
+  background: linear-gradient(90deg, rgba(16, 36, 29, 0.9), rgba(14, 18, 28, 0.9));
+  padding: 12px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.auto-orient-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: #d8f7eb;
+}
+
+.auto-orient-copy b {
+  font: 600 9px var(--mono);
+  color: var(--mint);
+  border: 1px solid #2e5d4e;
+  background: #0d1f18;
+  padding: 4px 8px;
+}
+
+.auto-orient-btn {
+  border: 0;
+  background: var(--mint);
+  color: #081510;
+  padding: 8px 14px;
+  font: 600 10px var(--mono);
+  white-space: nowrap;
+}
+
+.auto-orient-btn:hover {
+  filter: brightness(1.08);
+}
+
 .warnings-bar {
   display: flex;
   flex-direction: column;
@@ -1178,9 +1298,34 @@ h2 em {
 }
 
 .warning-pill b {
-  font: 600 9px "DM Mono", monospace;
+  font: 600 9px var(--mono);
   color: #f4a460;
   letter-spacing: 0.08em;
+}
+
+.warn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+
+.warn-action-btn {
+  border: 1px solid #754e31;
+  background: #281b10;
+  color: #ffe2c4;
+  padding: 5px 10px;
+  font: 600 10px var(--mono);
+  margin-inline-start: auto;
+}
+
+.warn-actions .warn-action-btn {
+  margin-inline-start: 0;
+}
+
+.warn-action-btn:hover {
+  border-color: #f4a460;
+  color: #ffffff;
 }
 
 .breakdown-grid {
@@ -1321,7 +1466,7 @@ h2 em {
 }
 
 .tier-card {
-  text-align: left;
+  text-align: start;
   border: 1px solid #262733;
   background: #101118;
   padding: 12px 14px;
@@ -1347,7 +1492,7 @@ h2 em {
 }
 
 .tier-top span {
-  font: 10px "DM Mono", monospace;
+  font: 10px var(--mono);
   color: #848094;
 }
 
@@ -1355,14 +1500,14 @@ h2 em {
   grid-column: 1;
   display: flex;
   gap: 12px;
-  font: 10px "DM Mono", monospace;
+  font: 10px var(--mono);
   color: #a4a0b4;
 }
 
 .tier-price {
   grid-column: 2;
   grid-row: 1 / span 2;
-  text-align: right;
+  text-align: end;
 }
 
 .tier-price strong {
@@ -1503,12 +1648,12 @@ h2 em {
 .matrix-table td {
   padding: 14px 16px;
   border-bottom: 1px solid #1b1c24;
-  text-align: left;
+  text-align: start;
   vertical-align: middle;
 }
 
 .matrix-table th {
-  font: 500 9px "DM Mono", monospace;
+  font: 500 9px var(--mono);
   color: #7d798c;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1517,7 +1662,7 @@ h2 em {
 
 .matrix-table th.num,
 .matrix-table td.num {
-  text-align: right;
+  text-align: end;
 }
 
 .th-curr {
@@ -1584,7 +1729,7 @@ h2 em {
 }
 
 .action-cell {
-  text-align: right;
+  text-align: end;
 }
 
 .load-btn,
@@ -1724,10 +1869,10 @@ footer p {
 }
 
 footer > div:last-child {
-  margin-left: auto;
+  margin-inline-start: auto;
   display: flex;
   gap: 20px;
-  font: 10px "DM Mono", monospace;
+  font: 10px var(--mono);
 }
 
 footer a:hover {
@@ -1775,14 +1920,14 @@ footer a:hover {
     min-height: 540px;
   }
   .controls {
-    border-left: 0;
+    border-inline-start: 0;
     border-top: 1px solid var(--line);
   }
   .metrics {
     grid-template-columns: 1fr 1fr;
   }
   .metrics > div:nth-child(2) {
-    border-right: 0;
+    border-inline-end: 0;
   }
   .cards {
     grid-template-columns: 1fr;
@@ -1823,7 +1968,7 @@ footer a:hover {
     grid-template-columns: 1fr;
   }
   .metrics > div {
-    border-right: 0;
+    border-inline-end: 0;
     border-bottom: 1px solid var(--line);
   }
   .metrics > div:last-child {
@@ -1836,6 +1981,74 @@ footer a:hover {
     flex-wrap: wrap;
   }
   footer > div:last-child {
-    margin-left: 0;
+    margin-inline-start: 0;
   }
+}
+
+/* Native Persian RTL Typography Refinements */
+[dir="rtl"] {
+  font-family: "Vazirmatn", Manrope, system-ui, sans-serif;
+}
+
+[dir="rtl"] .eyebrow,
+[dir="rtl"] .hero h1,
+[dir="rtl"] .section-head h2,
+[dir="rtl"] .process h2,
+[dir="rtl"] .business h2,
+[dir="rtl"] .cta h2,
+[dir="rtl"] .slice,
+[dir="rtl"] .matrix-table th,
+[dir="rtl"] .metrics small,
+[dir="rtl"] .warning-pill b,
+[dir="rtl"] .card-head small,
+[dir="rtl"] .strip-label,
+[dir="rtl"] .nav-cta,
+[dir="rtl"] .primary {
+  letter-spacing: 0 !important;
+}
+
+[dir="rtl"] .hero h1 {
+  font-size: clamp(38px, 5vw, 66px);
+  line-height: 1.2;
+}
+
+[dir="rtl"] .section-head h2,
+[dir="rtl"] .process h2,
+[dir="rtl"] .business h2,
+[dir="rtl"] .cta h2 {
+  font-size: clamp(30px, 3.8vw, 48px);
+  line-height: 1.24;
+}
+
+[dir="rtl"] .nav nav,
+[dir="rtl"] .nav-cta,
+[dir="rtl"] .primary,
+[dir="rtl"] .hero-actions > a,
+[dir="rtl"] .formats,
+[dir="rtl"] .trustbar,
+[dir="rtl"] .currency-strip button,
+[dir="rtl"] .tier-strip button,
+[dir="rtl"] .mode-tabs button,
+[dir="rtl"] .engine-pill,
+[dir="rtl"] .api-toggle-btn,
+[dir="rtl"] .ghost-btn,
+[dir="rtl"] .matrix-table th,
+[dir="rtl"] .load-btn,
+[dir="rtl"] .loaded-btn,
+[dir="rtl"] .auto-orient-copy b,
+[dir="rtl"] .auto-orient-btn,
+[dir="rtl"] .warn-action-btn,
+[dir="rtl"] .quality-pill-grid button,
+[dir="rtl"] .slice,
+[dir="rtl"] .cta button,
+[dir="rtl"] footer > div:last-child {
+  font-family: "Vazirmatn", "DM Mono", sans-serif;
+}
+
+[dir="rtl"] .eyebrow,
+[dir="rtl"] .strip-label,
+[dir="rtl"] .metrics small,
+[dir="rtl"] .card-head small {
+  font-family: "Vazirmatn", "DM Mono", sans-serif;
+  font-size: 11px;
 }
