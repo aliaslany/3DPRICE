@@ -72,6 +72,8 @@ import {
   ParametricKind,
   ParametricParams,
 } from "./engine/parametricBuilder";
+import type { DfmAnalysis } from "./engine/dfmAnalyzer";
+import type { BackendToolpathLayer } from "./engine/toolpathGenerator";
 import {
   CURRENCY_NAMES,
   Lang,
@@ -88,7 +90,7 @@ const PrintSimulator3D = lazy(() => import("./components/PrintSimulator3D"));
 const ENV_API = import.meta.env.VITE_API_URL || "";
 
 const LS_LANG_KEY = "3dprice.lang.v1";
-const LS_PREFS_KEY = "3dprice.prefs.v1";
+const LS_PREFS_KEY = "3dprice.prefs.v2";
 const LS_BASKET_KEY = "3dprice.basket.v1";
 
 type ObjectMode = "sample" | "parametric" | "upload";
@@ -98,6 +100,7 @@ type BackendOverride = {
   weight_g: number;
   print_time_sec: number;
   layers?: number;
+  toolpaths?: BackendToolpathLayer[];
 };
 
 type PersistedPrefs = {
@@ -136,7 +139,7 @@ function loadInitialLang(): Lang {
 function loadInitialPrefs(): PersistedPrefs {
   const defaultCurr = CURRENCIES.IRR;
   const fallback: PersistedPrefs = {
-    viewMode: "operator",
+    viewMode: "customer",
     printerMode: "auto",
     currencyCode: "IRR",
     shopTierId: "standard",
@@ -233,6 +236,8 @@ export default function App() {
   const [rotation, setRotation] = useState<RotationSteps>({ x: 0, y: 0, z: 0 });
   const [wireframe, setWireframe] = useState<boolean>(false);
   const [showOverhangs, setShowOverhangs] = useState<boolean>(true);
+  const [showDfmHeatmap, setShowDfmHeatmap] = useState<boolean>(false);
+  const [showToolpaths, setShowToolpaths] = useState<boolean>(true);
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
   const [filamentColorId, setFilamentColorId] = useState<string>(FILAMENT_COLORS[0].id);
   const [cameraResetNonce, setCameraResetNonce] = useState<number>(0);
@@ -244,8 +249,10 @@ export default function App() {
   const [simProgress, setSimProgress] = useState<number>(1);
   const [isPlayingSim, setIsPlayingSim] = useState<boolean>(false);
 
-  // Print & View Mode configuration (persisted)
+  // Print & View Mode configuration (persisted) + clean first-view progressive snippets
   const [viewMode, setViewMode] = useState<ViewMode>(initialPrefs.viewMode);
+  const [showAdvancedPrint, setShowAdvancedPrint] = useState<boolean>(false);
+  const [showCostSnippet, setShowCostSnippet] = useState<boolean>(false);
   const [printerMode, setPrinterMode] = useState<PrinterMode>(initialPrefs.printerMode);
   const [material, setMaterial] = useState<MaterialId>(initialPrefs.material);
   const [layerHeight, setLayerHeight] = useState<number>(initialPrefs.layerHeight);
@@ -268,8 +275,9 @@ export default function App() {
   const [failureRiskPct, setFailureRiskPct] = useState<number>(initialPrefs.failureRiskPct);
   const [taxRatePct, setTaxRatePct] = useState<number>(initialPrefs.taxRatePct);
 
-  // Analysis, Auto-Orient & Commercial Quote state
+  // Analysis, Auto-Orient, DFM & Commercial Quote state
   const [analysis, setAnalysis] = useState<GeometryAnalysis | null>(null);
+  const [dfmAnalysis, setDfmAnalysis] = useState<DfmAnalysis | null>(null);
   const [orientationCandidates, setOrientationCandidates] = useState<OrientationCandidate[]>([]);
   const [backendOverride, setBackendOverride] = useState<BackendOverride | null>(null);
   const [apiEndpoint, setApiEndpoint] = useState<string>(ENV_API);
@@ -723,6 +731,7 @@ export default function App() {
   }, [objectMode, parametric, activeSampleId, activeFile, lang]);
 
   const selectSample = (sample: SampleObjectMeta, scroll = false) => {
+    setBackendOverride(null);
     setObjectMode("sample");
     setActiveSampleId(sample.id);
     setScalePct(100);
@@ -754,6 +763,7 @@ export default function App() {
       setLoadError(t.invalidFile);
       return;
     }
+    setBackendOverride(null);
     setObjectMode("upload");
     setActiveFile(file);
     setScalePct(100);
@@ -829,6 +839,7 @@ export default function App() {
           weight_g: data.weight_g,
           print_time_sec: data.print_time_sec,
           layers: data.layers,
+          toolpaths: Array.isArray(data.toolpaths) ? data.toolpaths : undefined,
         });
         setApiStatusNote(t.apiVerifiedNote);
         return;
@@ -842,6 +853,9 @@ export default function App() {
           weight_g: job.result.weight_g,
           print_time_sec: job.result.print_time_sec,
           layers: job.result.layers,
+          toolpaths: Array.isArray(job.result.toolpaths)
+            ? job.result.toolpaths
+            : undefined,
         });
         setApiStatusNote(t.apiVerifiedNote);
         return;
@@ -856,13 +870,16 @@ export default function App() {
         );
         if (!pollRes.ok) throw new Error(await pollRes.text());
         job = await pollRes.json();
-        if (job.status === "running") {
+        if (job.status === "running" || job.status === "slicing") {
           setApiStatusNote(t.apiSlicingWorkerNote);
         } else if (job.status === "completed" && job.result) {
           setBackendOverride({
             weight_g: job.result.weight_g,
             print_time_sec: job.result.print_time_sec,
             layers: job.result.layers,
+            toolpaths: Array.isArray(job.result.toolpaths)
+              ? job.result.toolpaths
+              : undefined,
           });
           setApiStatusNote(t.apiVerifiedNote);
           return;
@@ -894,6 +911,7 @@ export default function App() {
         weightG: estimate.weightG,
         printTimeSec: estimate.printTimeSec,
         printerId: activePrinterId,
+        dimsMm: estimate.dims,
         currencyCode,
         unitPrice: estimate.quote.unitPrice,
         total: estimate.quote.total,
@@ -914,6 +932,7 @@ export default function App() {
         lang,
         currency: currencyCode,
         shopTierId,
+        printerId: activePrinterId,
         modelName: activeModelName,
         modelSha256: activeModelSha256,
         dimsMm: estimate.dims,
@@ -1451,7 +1470,7 @@ export default function App() {
                 <input
                   type="range"
                   min={20}
-                  max={180}
+                  max={340}
                   value={parametric.width}
                   onChange={(e) =>
                     setParametric((p) => ({ ...p, width: +e.target.value }))
@@ -1463,7 +1482,7 @@ export default function App() {
                 <input
                   type="range"
                   min={20}
-                  max={180}
+                  max={340}
                   value={parametric.depth}
                   onChange={(e) =>
                     setParametric((p) => ({ ...p, depth: +e.target.value }))
@@ -1475,7 +1494,7 @@ export default function App() {
                 <input
                   type="range"
                   min={15}
-                  max={200}
+                  max={390}
                   value={parametric.height}
                   onChange={(e) =>
                     setParametric((p) => ({ ...p, height: +e.target.value }))
@@ -1529,6 +1548,7 @@ export default function App() {
                 file={objectMode === "parametric" ? null : activeFile}
                 parametricGeometry={parametricGeometry}
                 buildVolumeMm={activePrinter.buildVolumeMm}
+                printerId={activePrinterId}
                 scalePct={scalePct}
                 unitMultiplier={unitMultiplier}
                 rotation={rotation}
@@ -1536,6 +1556,11 @@ export default function App() {
                 filamentHex={filamentHex}
                 wireframe={wireframe}
                 showOverhangs={showOverhangs}
+                showDfmHeatmap={showDfmHeatmap}
+                showToolpaths={showToolpaths}
+                infillPct={infill}
+                wallCount={walls}
+                backendToolpaths={backendOverride?.toolpaths || null}
                 supportAngle={supportAngle}
                 supportsEnabled={supports}
                 supportPillars={estimate?.supportPillars || []}
@@ -1544,6 +1569,7 @@ export default function App() {
                 autoRotate={autoRotate}
                 cameraResetNonce={cameraResetNonce}
                 onAnalysis={setAnalysis}
+                onDfmAnalysis={setDfmAnalysis}
                 onOrientationCandidates={setOrientationCandidates}
                 onLoadError={(err) => setLoadError(err ? t.parseError : null)}
               />
@@ -1741,6 +1767,28 @@ export default function App() {
               </button>
               <button
                 type="button"
+                className={showDfmHeatmap ? "on" : ""}
+                onClick={() => setShowDfmHeatmap((v) => !v)}
+              >
+                {t.btnDfmHeatmap}
+              </button>
+              <button
+                type="button"
+                className={clipEnabled && showToolpaths ? "on" : ""}
+                onClick={() => {
+                  if (!clipEnabled) {
+                    setClipEnabled(true);
+                    if (simProgress >= 0.99) setSimProgress(0.55);
+                    setShowToolpaths(true);
+                  } else {
+                    setShowToolpaths((v) => !v);
+                  }
+                }}
+              >
+                {t.btnToolpaths}
+              </button>
+              <button
+                type="button"
                 className={autoRotate ? "on" : ""}
                 onClick={() => setAutoRotate((v) => !v)}
               >
@@ -1917,18 +1965,71 @@ export default function App() {
               </button>
             </div>
 
-            {viewMode === "operator" && (
-              <label>
-                {t.supportAngleField} <output dir="ltr">{supportAngle}°</output>
-                <input
-                  type="range"
-                  min={35}
-                  max={75}
-                  step={5}
-                  value={supportAngle}
-                  onChange={(e) => setSupportAngle(+e.target.value)}
-                />
-              </label>
+            {viewMode === "customer" && (
+              <button
+                type="button"
+                className="snippet-toggle-btn"
+                onClick={() => setShowAdvancedPrint((v) => !v)}
+              >
+                {t.advancedPrintToggle} {showAdvancedPrint ? "▴" : "▾"}
+              </button>
+            )}
+
+            {(viewMode === "operator" || showAdvancedPrint) && (
+              <div className="snippet-drawer-body">
+                {viewMode === "customer" && (
+                  <label>
+                    {t.layerHeightField}{" "}
+                    <output dir="ltr">
+                      {layerHeight.toFixed(isSlaPrinter ? 3 : 2)} mm
+                    </output>
+                    <input
+                      type="range"
+                      min={activePrinter.layerMinMm}
+                      max={activePrinter.layerMaxMm}
+                      step={activePrinter.layerStepMm}
+                      value={layerHeight}
+                      onChange={(e) => setLayerHeight(+e.target.value)}
+                    />
+                  </label>
+                )}
+                {viewMode === "customer" && !isSlaPrinter && (
+                  <>
+                    <label>
+                      {t.infillField} <output dir="ltr">{infill}%</output>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={infill}
+                        onChange={(e) => setInfill(+e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      {t.wallsField} <output dir="ltr">{walls}</output>
+                      <input
+                        type="range"
+                        min={1}
+                        max={8}
+                        value={walls}
+                        onChange={(e) => setWalls(+e.target.value)}
+                      />
+                    </label>
+                  </>
+                )}
+                <label>
+                  {t.supportAngleField} <output dir="ltr">{supportAngle}°</output>
+                  <input
+                    type="range"
+                    min={35}
+                    max={75}
+                    step={5}
+                    value={supportAngle}
+                    onChange={(e) => setSupportAngle(+e.target.value)}
+                  />
+                </label>
+              </div>
             )}
 
             <div className="rule" />
@@ -2047,64 +2148,78 @@ export default function App() {
               </label>
             )}
 
-            {viewMode === "operator" && (
+            {viewMode === "customer" && (
+              <button
+                type="button"
+                className="snippet-toggle-btn"
+                onClick={() => setShowCostSnippet((v) => !v)}
+              >
+                {t.costSnippetToggle} {showCostSnippet ? "▴" : "▾"}
+              </button>
+            )}
+
+            {(viewMode === "operator" || showCostSnippet) && (
               <>
-                <div className="two-col">
-                  <label>
-                    {t.minOrderFeeField}
-                    <input
-                      type="number"
-                      dir="ltr"
-                      min={0}
-                      step={currency.decimals === 0 ? 10000 : 1}
-                      value={minOrderFee}
-                      onChange={(e) =>
-                        setMinOrderFee(Math.max(0, +e.target.value || 0))
-                      }
-                    />
-                  </label>
-                  <label>
-                    {t.failureRiskField}
-                    <input
-                      type="number"
-                      dir="ltr"
-                      min={0}
-                      max={50}
-                      step={1}
-                      value={failureRiskPct}
-                      onChange={(e) =>
-                        setFailureRiskPct(
-                          Math.max(0, Math.min(50, +e.target.value || 0))
-                        )
-                      }
-                    />
-                  </label>
-                </div>
+                {viewMode === "operator" && (
+                  <>
+                    <div className="two-col">
+                      <label>
+                        {t.minOrderFeeField}
+                        <input
+                          type="number"
+                          dir="ltr"
+                          min={0}
+                          step={currency.decimals === 0 ? 10000 : 1}
+                          value={minOrderFee}
+                          onChange={(e) =>
+                            setMinOrderFee(Math.max(0, +e.target.value || 0))
+                          }
+                        />
+                      </label>
+                      <label>
+                        {t.failureRiskField}
+                        <input
+                          type="number"
+                          dir="ltr"
+                          min={0}
+                          max={50}
+                          step={1}
+                          value={failureRiskPct}
+                          onChange={(e) =>
+                            setFailureRiskPct(
+                              Math.max(0, Math.min(50, +e.target.value || 0))
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    <label>
+                      {t.markupField} <output dir="ltr">{markup}%</output>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={markup}
+                        onChange={(e) => setMarkup(+e.target.value)}
+                      />
+                    </label>
+                  </>
+                )}
 
                 <label>
-                  {t.markupField} <output dir="ltr">{markup}%</output>
+                  {t.taxVatField} <output dir="ltr">{taxRatePct}%</output>
                   <input
                     type="range"
                     min={0}
-                    max={100}
-                    value={markup}
-                    onChange={(e) => setMarkup(+e.target.value)}
+                    max={25}
+                    step={1}
+                    value={taxRatePct}
+                    onChange={(e) => setTaxRatePct(+e.target.value)}
                   />
                 </label>
               </>
             )}
-
-            <label>
-              {t.taxVatField} <output dir="ltr">{taxRatePct}%</output>
-              <input
-                type="range"
-                min={0}
-                max={25}
-                step={1}
-                value={taxRatePct}
-                onChange={(e) => setTaxRatePct(+e.target.value)}
-              />
-            </label>
 
             <button
               type="button"
@@ -2201,6 +2316,9 @@ export default function App() {
           costConfig={costConfig}
           currency={currency}
           savedQuotes={savedQuotes}
+          dfm={dfmAnalysis}
+          showDfmHeatmap={showDfmHeatmap}
+          onToggleDfmHeatmap={() => setShowDfmHeatmap((v) => !v)}
           onApplyQualityPreset={(lh, inf, w) => {
             setLayerHeight(lh);
             setInfill(inf);

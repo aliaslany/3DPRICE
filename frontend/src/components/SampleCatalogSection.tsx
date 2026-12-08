@@ -45,6 +45,7 @@ export default function SampleCatalogSection({
   onSelectCurrency,
 }: Props) {
   const [matrixQty, setMatrixQty] = useState<number>(1);
+  const [expandedMatrix, setExpandedMatrix] = useState<boolean>(false);
   const tier = SHOP_TIERS[shopTierId];
   const t = UI_COPY[lang];
   const sampleNames = SAMPLE_I18N[lang];
@@ -126,6 +127,36 @@ export default function SampleCatalogSection({
         </div>
       </div>
 
+      <div className="matrix-compact-strip">
+        {rows.map(({ sample, activeEstimate }) => {
+          const isSelected = activeSampleId === sample.id;
+          const sMeta = sampleNames[sample.id];
+          return (
+            <button
+              type="button"
+              key={sample.id}
+              className={`compact-sample-pill ${isSelected ? "active" : ""}`}
+              onClick={() => onSelectSample(sample)}
+            >
+              <strong>{sMeta?.name || sample.name}</strong>
+              <span dir="ltr">
+                {activeEstimate
+                  ? formatMoney(activeEstimate.quote.total, activeCurrency)
+                  : "—"}
+              </span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          className="snippet-toggle-btn"
+          onClick={() => setExpandedMatrix((v) => !v)}
+        >
+          {expandedMatrix ? t.matrixCollapseBtn : t.matrixExpandBtn}
+        </button>
+      </div>
+
+      {expandedMatrix && (
       <div className="matrix-table-wrap">
         <table className="matrix-table">
           <thead>
@@ -238,6 +269,7 @@ export default function SampleCatalogSection({
           </tbody>
         </table>
       </div>
+      )}
     </section>
   );
 }

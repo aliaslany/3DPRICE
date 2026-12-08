@@ -397,6 +397,98 @@ def parse_gcode(path: Path, density: float = 1.24) -> Tuple[int, float, float, i
     return seconds, grams, support_grams, layers
 
 
+def extract_gcode_preview_slices(path: Path, max_layers: int = 18, max_segments: int = 1200) -> list:
+    """Sample extruded XY segments across evenly spaced Z heights for 3D viewer preview."""
+    text = path.read_text(errors="ignore")
+    layer_segments: Dict[int, list] = {}
+    layer_heights: Dict[int, float] = {}
+    current_layer = -1
+    current_type = "wall"
+    cur_x = 0.0
+    cur_y = 0.0
+    cur_z = 0.0
+    prev_e = 0.0
+    absolute_e = True
+
+    def _classify(type_tag: str) -> str:
+        t = type_tag.upper()
+        if "SUPPORT" in t:
+            return "support"
+        if "FILL" in t or "SKIN" in t:
+            return "infill"
+        return "wall"
+
+    for line in text.splitlines():
+        if line.startswith(";LAYER:"):
+            try:
+                current_layer = int(line[7:].strip())
+            except ValueError:
+                pass
+            continue
+        if line.startswith(";TYPE:"):
+            current_type = _classify(line[6:].strip())
+            continue
+        if line.startswith("M82"):
+            absolute_e = True
+            continue
+        if line.startswith("M83"):
+            absolute_e = False
+            continue
+        if line.startswith("G92") and "E" in line:
+            m_e = re.search(r"E(-?[\d.]+)", line)
+            if m_e:
+                prev_e = float(m_e.group(1))
+            continue
+        if not line.startswith(("G0 ", "G1 ")):
+            continue
+
+        mx = re.search(r"X(-?[\d.]+)", line)
+        my = re.search(r"Y(-?[\d.]+)", line)
+        mz = re.search(r"Z(-?[\d.]+)", line)
+        me = re.search(r"E(-?[\d.]+)", line)
+        nx = float(mx.group(1)) if mx else cur_x
+        ny = float(my.group(1)) if my else cur_y
+        nz = float(mz.group(1)) if mz else cur_z
+
+        extruding = False
+        if me:
+            ev = float(me.group(1))
+            de = ev - prev_e if absolute_e else ev
+            if absolute_e:
+                prev_e = ev
+            extruding = de > 0.0005
+
+        if current_layer >= 0:
+            if mz:
+                layer_heights[current_layer] = nz
+            if extruding and (abs(nx - cur_x) > 0.05 or abs(ny - cur_y) > 0.05):
+                layer_segments.setdefault(current_layer, []).append(
+                    [round(cur_x, 1), round(cur_y, 1), round(nx, 1), round(ny, 1), current_type]
+                )
+
+        cur_x, cur_y, cur_z = nx, ny, nz
+
+    layer_ids = sorted(layer_segments.keys())
+    if not layer_ids:
+        return []
+    step = max(1, len(layer_ids) // max(1, max_layers))
+    sampled = layer_ids[::step][:max_layers]
+    per_layer_cap = max(24, max_segments // max(1, len(sampled)))
+
+    preview = []
+    for lid in sampled:
+        segs = layer_segments[lid]
+        if len(segs) > per_layer_cap:
+            seg_step = max(1, len(segs) // per_layer_cap)
+            segs = segs[::seg_step][:per_layer_cap]
+        preview.append({
+            "layer": lid,
+            "z_mm": round(layer_heights.get(lid, (lid + 1) * 0.2), 2),
+            "segments": segs,
+        })
+    return preview
+
+
 def calculate_authoritative_quote(
     *,
     weight_g: float,

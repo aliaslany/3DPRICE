@@ -1,4 +1,4 @@
-import { CurrencyCode, MaterialId, ShopTierId } from "../data/catalog";
+import { CurrencyCode, MaterialId, PrinterId, ShopTierId } from "../data/catalog";
 import { SavedQuoteItem } from "../components/QuoteBreakdown";
 
 export type SharedQuoteDocument = {
@@ -7,6 +7,7 @@ export type SharedQuoteDocument = {
   lang: "fa" | "en";
   currency: CurrencyCode;
   shopTierId: ShopTierId;
+  printerId?: PrinterId;
   modelName: string;
   modelSha256?: string | null;
   dimsMm: { x: number; y: number; z: number };
@@ -41,6 +42,8 @@ export type SharedQuoteDocument = {
   basket?: SavedQuoteItem[];
   snapshotDataUrl?: string | null;
   customerName?: string;
+  taxId?: string;
+  isOfficialInvoice?: boolean;
   projectNotes?: string;
   source?: "browser-simulator" | "cura-api";
 };

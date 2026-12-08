@@ -6,6 +6,7 @@ import {
   PRINTER_PROFILES,
   PrinterId,
 } from "../data/catalog";
+import { DfmAnalysis, enrichDfmWithEstimate } from "../engine/dfmAnalyzer";
 import {
   CostConfig,
   estimatePrintFromGeometry,
@@ -14,6 +15,10 @@ import {
   RotationSteps,
   SimulationEstimate,
 } from "../engine/meshAnalyzer";
+import {
+  NestingInputItem,
+  packPartsOnBuildPlate,
+} from "../engine/plateNesting";
 import { Lang, PRINTER_I18N, UI_COPY } from "../i18n/translations";
 
 export type SavedQuoteItem = {
@@ -27,10 +32,13 @@ export type SavedQuoteItem = {
   weightG: number;
   printTimeSec: number;
   printerId?: PrinterId;
+  dimsMm?: { x: number; y: number; z: number };
   currencyCode: string;
   unitPrice: number;
   total: number;
 };
+
+type SnippetTab = "quality" | "receipt" | "nesting" | "dfm";
 
 export type AutoOrientSuggestion = {
   rotation: RotationSteps;
@@ -52,6 +60,9 @@ type Props = {
   costConfig: CostConfig;
   currency: CurrencyPreset;
   savedQuotes: SavedQuoteItem[];
+  dfm?: DfmAnalysis | null;
+  showDfmHeatmap?: boolean;
+  onToggleDfmHeatmap?: () => void;
   onApplyQualityPreset: (layerHeight: number, infill: number, walls: number) => void;
   onApplyAutoOrient: (rotation: RotationSteps) => void;
   onScaleToFit: () => void;
@@ -76,6 +87,9 @@ export default function QuoteBreakdown({
   costConfig,
   currency,
   savedQuotes,
+  dfm = null,
+  showDfmHeatmap = false,
+  onToggleDfmHeatmap,
   onApplyQualityPreset,
   onApplyAutoOrient,
   onScaleToFit,
@@ -89,12 +103,50 @@ export default function QuoteBreakdown({
   onClearSavedQuotes,
 }: Props) {
   const [copied, setCopied] = useState(false);
+  const [activeTab, setActiveTab] = useState<SnippetTab>("quality");
   const t = UI_COPY[lang];
   const isCustomer = viewMode === "customer";
   const activePrinterId: PrinterId =
     estimate?.printerId || printConfig.printerId || "generic_fdm_220";
   const activePrinter = PRINTER_PROFILES[activePrinterId];
   const isSla = (estimate?.process || activePrinter.process) === "SLA";
+
+  const effectiveDfm = useMemo(
+    () =>
+      enrichDfmWithEstimate(
+        dfm,
+        estimate,
+        activePrinterId,
+        printConfig.supportAngle
+      ),
+    [dfm, estimate, activePrinterId, printConfig.supportAngle]
+  );
+
+  const nesting = useMemo(() => {
+    const items: NestingInputItem[] = [];
+    if (savedQuotes.length > 0) {
+      for (const q of savedQuotes) {
+        items.push({
+          id: q.id,
+          label: q.modelName,
+          widthMm: q.dimsMm?.x || estimate?.dims.x || 48,
+          depthMm: q.dimsMm?.z || estimate?.dims.z || 48,
+          heightMm: q.dimsMm?.y || estimate?.dims.y || 36,
+          quantity: q.quantity,
+        });
+      }
+    } else if (estimate) {
+      items.push({
+        id: "active",
+        label: modelName,
+        widthMm: estimate.dims.x,
+        depthMm: estimate.dims.z,
+        heightMm: estimate.dims.y,
+        quantity: costConfig.quantity,
+      });
+    }
+    return packPartsOnBuildPlate(items, activePrinter.buildVolumeMm);
+  }, [savedQuotes, estimate, modelName, costConfig.quantity, activePrinter.buildVolumeMm]);
 
   const qualityTiers = useMemo(
     () =>
@@ -395,7 +447,78 @@ export default function QuoteBreakdown({
         </div>
       )}
 
-      <div className="breakdown-grid">
+      <div className="breakdown-snippet-shell">
+        <div className="snippet-toolbar">
+          <div className="snippet-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "quality"}
+              className={activeTab === "quality" ? "active" : ""}
+              onClick={() => setActiveTab("quality")}
+            >
+              {t.tabQualityBasket}
+              {savedQuotes.length > 0 ? ` (${savedQuotes.length})` : ""}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "receipt"}
+              className={activeTab === "receipt" ? "active" : ""}
+              onClick={() => setActiveTab("receipt")}
+            >
+              {t.tabReceipt}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "nesting"}
+              className={activeTab === "nesting" ? "active" : ""}
+              onClick={() => setActiveTab("nesting")}
+            >
+              {t.tabNesting}
+              <span dir="ltr"> · {nesting.platesNeeded}P</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "dfm"}
+              className={activeTab === "dfm" ? "active" : ""}
+              onClick={() => setActiveTab("dfm")}
+            >
+              {t.tabDfm}
+              {effectiveDfm && (
+                <span
+                  dir="ltr"
+                  className={`dfm-mini-score ${
+                    effectiveDfm.score >= 85 ? "ok" : effectiveDfm.score >= 60 ? "warn" : "bad"
+                  }`}
+                >
+                  {effectiveDfm.score}
+                </span>
+              )}
+            </button>
+          </div>
+
+          <div className="quote-actions">
+            {onCheckout && (
+              <button type="button" className="ghost-btn accent" onClick={onCheckout}>
+                {t.checkoutBtn}
+              </button>
+            )}
+            <button type="button" className="ghost-btn accent" onClick={onOpenPdfQuote}>
+              {t.openPdfQuote}
+            </button>
+            <button type="button" className="ghost-btn" onClick={onShareLink}>
+              {shareStatus || t.copyShareLink}
+            </button>
+            <button type="button" className="ghost-btn" onClick={onAddSavedQuote}>
+              {t.addQuoteBtn}
+            </button>
+          </div>
+        </div>
+
+        {activeTab === "receipt" && (
         <div className="breakdown-card">
           <div className="card-head">
             <div>
@@ -403,20 +526,6 @@ export default function QuoteBreakdown({
               <h3>{isCustomer ? t.breakdownCustomerTitle : t.breakdownTitle}</h3>
             </div>
             <div className="quote-actions">
-              {onCheckout && (
-                <button type="button" className="ghost-btn accent" onClick={onCheckout}>
-                  {t.checkoutBtn}
-                </button>
-              )}
-              <button type="button" className="ghost-btn accent" onClick={onOpenPdfQuote}>
-                {t.openPdfQuote}
-              </button>
-              <button type="button" className="ghost-btn" onClick={onShareLink}>
-                {shareStatus || t.copyShareLink}
-              </button>
-              <button type="button" className="ghost-btn" onClick={onAddSavedQuote}>
-                {t.addQuoteBtn}
-              </button>
               <button type="button" className="ghost-btn" onClick={copySummary}>
                 {copied ? t.copied : t.copyQuote}
               </button>
@@ -576,7 +685,9 @@ export default function QuoteBreakdown({
             </div>
           </div>
         </div>
+        )}
 
+        {activeTab === "quality" && (
         <div className="breakdown-card">
           <div className="card-head">
             <div>
@@ -677,6 +788,153 @@ export default function QuoteBreakdown({
             </div>
           )}
         </div>
+        )}
+
+        {activeTab === "nesting" && (
+        <div className="breakdown-card">
+          <div className="card-head">
+            <div>
+              <small>{PRINTER_I18N[lang][activePrinterId].name}</small>
+              <h3>{t.nestingTitle}</h3>
+            </div>
+          </div>
+          <p className="card-sub">{t.nestingSub}</p>
+
+          <div className="nesting-kpis">
+            <div>
+              <span>{t.nestingPlatesLabel}</span>
+              <strong dir="ltr">{nesting.platesNeeded}</strong>
+            </div>
+            <div>
+              <span>{t.nestingUtilLabel}</span>
+              <strong dir="ltr">{nesting.areaUtilizationPct.toFixed(1)}%</strong>
+            </div>
+            <div>
+              <span>{t.nestingSavingsLabel}</span>
+              <strong dir="ltr">-{nesting.sharedSetupSavingsPct.toFixed(1)}%</strong>
+            </div>
+          </div>
+
+          {nesting.totalParts <= 1 && (
+            <p className="card-sub">{t.nestingEmptyNote}</p>
+          )}
+
+          <div className="nesting-svg-wrap" dir="ltr">
+            <svg
+              viewBox={`0 0 ${nesting.plateWidthMm} ${nesting.plateDepthMm}`}
+              className="nesting-svg"
+              role="img"
+              aria-label="Build plate 2D layout"
+            >
+              <rect
+                x={0}
+                y={0}
+                width={nesting.plateWidthMm}
+                height={nesting.plateDepthMm}
+                fill="#0b0c12"
+                stroke="#2f3242"
+                strokeWidth={1.5}
+              />
+              {nesting.placements
+                .filter((p) => p.plateIndex === 0)
+                .map((p, idx) => (
+                  <g key={`${p.itemId}-${p.copyIndex}-${idx}`}>
+                    <rect
+                      x={p.x}
+                      y={p.y}
+                      width={p.w}
+                      height={p.d}
+                      fill="rgba(170, 160, 255, 0.24)"
+                      stroke="#6ce5c1"
+                      strokeWidth={1.2}
+                    />
+                    <text
+                      x={p.x + p.w / 2}
+                      y={p.y + p.d / 2}
+                      fill="#f3f1f8"
+                      fontSize={Math.max(5, Math.min(11, Math.min(p.w, p.d) * 0.22))}
+                      textAnchor="middle"
+                      dominantBaseline="middle"
+                    >
+                      #{p.copyIndex + 1}
+                      {p.rotated ? " ↻" : ""}
+                    </text>
+                  </g>
+                ))}
+            </svg>
+            <small>
+              Plate #1 · {nesting.plateWidthMm} × {nesting.plateDepthMm} mm (
+              {nesting.placements.filter((p) => p.plateIndex === 0).length}/
+              {nesting.totalParts} parts)
+            </small>
+          </div>
+        </div>
+        )}
+
+        {activeTab === "dfm" && effectiveDfm && (
+        <div className="breakdown-card">
+          <div className="card-head">
+            <div>
+              <small>{t.tabDfm}</small>
+              <h3>
+                {t.dfmScoreLabel}:{" "}
+                <span
+                  dir="ltr"
+                  className={
+                    effectiveDfm.score >= 85
+                      ? "dfm-score-ok"
+                      : effectiveDfm.score >= 60
+                      ? "dfm-score-warn"
+                      : "dfm-score-bad"
+                  }
+                >
+                  {effectiveDfm.score} / 100
+                </span>
+              </h3>
+            </div>
+            {onToggleDfmHeatmap && (
+              <button
+                type="button"
+                className={`ghost-btn ${showDfmHeatmap ? "accent" : ""}`}
+                onClick={onToggleDfmHeatmap}
+              >
+                {t.btnDfmHeatmap}
+              </button>
+            )}
+          </div>
+
+          <div className="nesting-kpis">
+            <div>
+              <span>{t.dfmMinWallLabel}</span>
+              <strong dir="ltr">
+                ~{effectiveDfm.minEstimatedWallMm.toFixed(2)} mm
+              </strong>
+            </div>
+            <div>
+              <span>Min Rec ({activePrinterId})</span>
+              <strong dir="ltr">
+                {effectiveDfm.minRecommendedWallMm.toFixed(2)} mm
+              </strong>
+            </div>
+            <div>
+              <span>Thin Surfaces</span>
+              <strong dir="ltr">{effectiveDfm.thinWallPct.toFixed(1)}%</strong>
+            </div>
+          </div>
+
+          {effectiveDfm.issues.length === 0 ? (
+            <div className="dfm-pass-pill">{t.dfmPassBadge}</div>
+          ) : (
+            <ul className="dfm-issues-list">
+              {effectiveDfm.issues.map((iss, idx) => (
+                <li key={`${iss.code}-${idx}`} className={`dfm-${iss.severity}`}>
+                  {lang === "fa" ? iss.detailFa : iss.detailEn}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        )}
       </div>
     </div>
   );

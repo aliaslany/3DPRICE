@@ -67,6 +67,84 @@ async function verifyAdminRequest(request: Request, env: Env): Promise<boolean> 
   return timingSafeEqualSha256(provided, env.ADMIN_TOKEN);
 }
 
+async function verifyPrinterWebhookRequest(request: Request, env: Env): Promise<boolean> {
+  const secret = env.PRINTER_WEBHOOK_SECRET || env.ADMIN_TOKEN;
+  if (!secret) return true;
+  const provided =
+    request.headers.get("x-printer-secret") ||
+    request.headers.get("x-admin-token") ||
+    "";
+  if (!provided) return false;
+  return timingSafeEqualSha256(provided, secret);
+}
+
+const memoryRateCounters = new Map<string, { windowStart: number; count: number }>();
+
+async function checkEdgeRateLimit(
+  request: Request,
+  env: Env,
+  scope: string,
+  maxHits: number,
+  windowSec = 60
+): Promise<{ allowed: boolean; retryAfterSec: number }> {
+  const ip =
+    request.headers.get("cf-connecting-ip") ||
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "unknown";
+  const key = `${scope}:${ip}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const windowStart = nowSec - (nowSec % windowSec);
+
+  if (env.QUOTES_DB) {
+    try {
+      const existing = await env.QUOTES_DB.prepare(
+        `SELECT window_start, count FROM rate_limits WHERE key = ?`
+      )
+        .bind(key)
+        .first<{ window_start: number; count: number }>();
+
+      if (existing && existing.window_start === windowStart) {
+        if (existing.count >= maxHits) {
+          return {
+            allowed: false,
+            retryAfterSec: Math.max(1, windowStart + windowSec - nowSec),
+          };
+        }
+        await env.QUOTES_DB.prepare(
+          `UPDATE rate_limits SET count = count + 1 WHERE key = ?`
+        )
+          .bind(key)
+          .run();
+        return { allowed: true, retryAfterSec: 0 };
+      }
+
+      await env.QUOTES_DB.prepare(
+        `INSERT INTO rate_limits (key, window_start, count) VALUES (?, ?, 1)
+         ON CONFLICT(key) DO UPDATE SET window_start = excluded.window_start, count = 1`
+      )
+        .bind(key, windowStart)
+        .run();
+      return { allowed: true, retryAfterSec: 0 };
+    } catch {
+      // Fall back to isolate memory counter if rate_limits table is not migrated yet
+    }
+  }
+
+  const prev = memoryRateCounters.get(key);
+  if (prev && prev.windowStart === windowStart) {
+    if (prev.count >= maxHits) {
+      return {
+        allowed: false,
+        retryAfterSec: Math.max(1, windowStart + windowSec - nowSec),
+      };
+    }
+    prev.count += 1;
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  memoryRateCounters.set(key, { windowStart, count: 1 });
+  return { allowed: true, retryAfterSec: 0 };
+}
+
 async function handleCapabilities(env: Env): Promise<Response> {
   return jsonNoStore({
     ok: true,
@@ -319,6 +397,58 @@ async function createStripeCheckoutUrl(
   return { checkoutUrl: data.url, sessionId: data.id };
 }
 
+function zarinpalBaseOrigin(env: Env): string {
+  return env.ZARINPAL_SANDBOX === "true"
+    ? "https://sandbox.zarinpal.com"
+    : "https://payment.zarinpal.com";
+}
+
+async function createZarinpalPaymentUrl(
+  env: Env,
+  origin: string,
+  orderId: string,
+  totalToman: number,
+  customerEmail: string | null,
+  customerPhone: string | null
+): Promise<{ checkoutUrl: string; authority: string } | null> {
+  if (!env.ZARINPAL_MERCHANT_ID) return null;
+  const host = zarinpalBaseOrigin(env);
+  const amountRials = Math.max(10_000, Math.round(totalToman * 10));
+  const callbackUrl = `${origin}/api/webhooks/zarinpal?order=${encodeURIComponent(orderId)}`;
+
+  const payload: Record<string, unknown> = {
+    merchant_id: env.ZARINPAL_MERCHANT_ID,
+    amount: amountRials,
+    callback_url: callbackUrl,
+    description: `3DPRICE Order ${orderId}`,
+    metadata: {
+      order_id: orderId,
+      ...(customerEmail ? { email: customerEmail } : {}),
+      ...(customerPhone ? { mobile: customerPhone } : {}),
+    },
+  };
+
+  try {
+    const res = await fetch(`${host}/pg/v4/payment/request.json`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      data?: { code?: number; authority?: string };
+    };
+    const authority = json.data?.authority;
+    if (json.data?.code !== 100 || !authority) return null;
+    return {
+      authority,
+      checkoutUrl: `${host}/pg/StartPay/${encodeURIComponent(authority)}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function handleCreateOrder(request: Request, env: Env): Promise<Response> {
   if (!env.QUOTES_DB) {
     return jsonNoStore({ error: "D1 database is not bound on this Worker." }, 501);
@@ -385,6 +515,19 @@ async function handleCreateOrder(request: Request, env: Env): Promise<Response> 
     if (stripeSession) {
       checkoutUrl = stripeSession.checkoutUrl;
       paymentRef = stripeSession.sessionId;
+    }
+  } else if (gateway === "zarinpal" && env.ZARINPAL_MERCHANT_ID && currency === "IRR") {
+    const zp = await createZarinpalPaymentUrl(
+      env,
+      origin,
+      id,
+      total,
+      customerEmail,
+      customerPhone
+    );
+    if (zp) {
+      checkoutUrl = zp.checkoutUrl;
+      paymentRef = zp.authority;
     }
   }
 
@@ -607,13 +750,181 @@ async function handleStripeWebhook(request: Request, env: Env): Promise<Response
     if (orderId && /^ORD-[A-F0-9]{6,16}$/i.test(orderId)) {
       const now = new Date().toISOString();
       await env.QUOTES_DB.prepare(
-        `UPDATE orders SET payment_status = 'paid', payment_ref = ?, order_status = 'queued', updated_at = ? WHERE id = ?`
+        `UPDATE orders SET payment_status = 'paid', payment_ref = ?, order_status = CASE WHEN order_status = 'pending_payment' THEN 'queued' ELSE order_status END, updated_at = ? WHERE id = ?`
       )
         .bind(sessionId, now, orderId.toUpperCase())
         .run();
     }
   }
   return jsonNoStore({ received: true });
+}
+
+async function handleZarinpalWebhook(
+  request: Request,
+  url: URL,
+  env: Env
+): Promise<Response> {
+  if (!env.QUOTES_DB || !env.ZARINPAL_MERCHANT_ID) {
+    return jsonNoStore({ error: "Zarinpal merchant verification is not configured." }, 501);
+  }
+
+  let authority = url.searchParams.get("Authority") || "";
+  let status = url.searchParams.get("Status") || "";
+  let orderId = (url.searchParams.get("order") || "").toUpperCase();
+
+  if (request.method === "POST") {
+    try {
+      const body = (await request.json()) as {
+        authority?: string;
+        status?: string;
+        orderId?: string;
+      };
+      if (body.authority) authority = body.authority.trim();
+      if (body.status) status = body.status.trim();
+      if (body.orderId) orderId = body.orderId.trim().toUpperCase();
+    } catch {
+      return jsonNoStore({ error: "Malformed JSON body." }, 400);
+    }
+  }
+
+  if (!authority) {
+    return jsonNoStore({ error: "Missing Zarinpal Authority." }, 400);
+  }
+
+  const row = orderId
+    ? await env.QUOTES_DB.prepare(`SELECT * FROM orders WHERE id = ?`)
+        .bind(orderId)
+        .first<OrderRow>()
+    : await env.QUOTES_DB.prepare(`SELECT * FROM orders WHERE payment_ref = ?`)
+        .bind(authority)
+        .first<OrderRow>();
+
+  if (!row) {
+    return jsonNoStore({ error: "Order not found." }, 404);
+  }
+
+  if (request.method === "GET" && status.toUpperCase() !== "OK") {
+    return Response.redirect(`${url.origin}/?order=${encodeURIComponent(row.id)}&paid=0#orders`, 302);
+  }
+
+  const host = zarinpalBaseOrigin(env);
+  const amountRials = Math.max(10_000, Math.round(row.total * 10));
+  const verifyRes = await fetch(`${host}/pg/v4/payment/verify.json`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      merchant_id: env.ZARINPAL_MERCHANT_ID,
+      amount: amountRials,
+      authority,
+    }),
+  });
+
+  if (!verifyRes.ok) {
+    return jsonNoStore({ error: "Zarinpal verification failed." }, 502);
+  }
+
+  const verifyJson = (await verifyRes.json()) as {
+    data?: { code?: number; ref_id?: number | string };
+  };
+  const code = verifyJson.data?.code;
+  if (code !== 100 && code !== 101) {
+    if (request.method === "GET") {
+      return Response.redirect(`${url.origin}/?order=${encodeURIComponent(row.id)}&paid=0#orders`, 302);
+    }
+    return jsonNoStore({ verified: false, code: code ?? null }, 402);
+  }
+
+  const refId = verifyJson.data?.ref_id ? `ZP-${verifyJson.data.ref_id}` : authority;
+  const now = new Date().toISOString();
+  const nextStatus = row.order_status === "pending_payment" ? "queued" : row.order_status;
+
+  await env.QUOTES_DB.prepare(
+    `UPDATE orders SET payment_status = 'paid', payment_ref = ?, order_status = ?, updated_at = ? WHERE id = ?`
+  )
+    .bind(refId, nextStatus, now, row.id)
+    .run();
+
+  const updated = await env.QUOTES_DB.prepare(`SELECT * FROM orders WHERE id = ?`)
+    .bind(row.id)
+    .first<OrderRow>();
+
+  if (request.method === "GET") {
+    return Response.redirect(`${url.origin}/?order=${encodeURIComponent(row.id)}&paid=1#orders`, 302);
+  }
+  return jsonNoStore({
+    verified: true,
+    code,
+    order: updated ? serializeOrder(updated, false) : null,
+  });
+}
+
+async function handlePrinterWebhook(request: Request, env: Env): Promise<Response> {
+  if (!env.QUOTES_DB) {
+    return jsonNoStore({ error: "D1 database is not bound." }, 501);
+  }
+  if (!(await verifyPrinterWebhookRequest(request, env))) {
+    return jsonNoStore({ error: "Unauthorized printer telemetry webhook." }, 401);
+  }
+
+  let body: {
+    orderId?: string;
+    event?: string;
+    orderStatus?: string;
+    printerId?: string;
+    telemetryNote?: string;
+  };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return jsonNoStore({ error: "Malformed JSON body." }, 400);
+  }
+
+  const orderId = (body.orderId || "").trim().toUpperCase();
+  if (!/^ORD-[A-F0-9]{6,16}$/i.test(orderId)) {
+    return jsonNoStore({ error: "Invalid order ID." }, 400);
+  }
+
+  const eventMap: Record<string, string> = {
+    started: "printing",
+    printing: "printing",
+    completed: "qc",
+    finished: "qc",
+    qc_passed: "shipped",
+    shipped: "shipped",
+  };
+  const nextStatus =
+    (body.orderStatus && ORDER_STAGES.has(body.orderStatus) ? body.orderStatus : "") ||
+    (body.event ? eventMap[body.event.toLowerCase()] || "" : "");
+  if (!ORDER_STAGES.has(nextStatus)) {
+    return jsonNoStore({ error: "Unrecognized printer event or status." }, 400);
+  }
+
+  const existing = await env.QUOTES_DB.prepare(`SELECT * FROM orders WHERE id = ?`)
+    .bind(orderId)
+    .first<OrderRow>();
+  if (!existing) {
+    return jsonNoStore({ error: "Order not found." }, 404);
+  }
+
+  const now = new Date().toISOString();
+  const nextNotes = body.telemetryNote
+    ? `${existing.notes ? `${existing.notes} | ` : ""}${body.telemetryNote.slice(0, 120)}`.slice(0, 300)
+    : existing.notes;
+  const nextPrinter =
+    typeof body.printerId === "string" && body.printerId.trim()
+      ? body.printerId.trim().slice(0, 32)
+      : existing.printer_id;
+
+  await env.QUOTES_DB.prepare(
+    `UPDATE orders SET order_status = ?, printer_id = ?, notes = ?, updated_at = ? WHERE id = ?`
+  )
+    .bind(nextStatus, nextPrinter, nextNotes, now, orderId)
+    .run();
+
+  const updated = await env.QUOTES_DB.prepare(`SELECT * FROM orders WHERE id = ?`)
+    .bind(orderId)
+    .first<OrderRow>();
+  return jsonNoStore({ order: updated ? serializeOrder(updated, false) : null });
 }
 
 async function proxyToSlicerBackend(request: Request, url: URL, env: Env): Promise<Response> {
@@ -666,6 +977,13 @@ export default {
       }
 
       if (url.pathname === "/api/quotes" && request.method === "POST") {
+        const rl = await checkEdgeRateLimit(request, env, "quotes", 30, 60);
+        if (!rl.allowed) {
+          return Response.json(
+            { error: "Too many quote requests." },
+            { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+          );
+        }
         return await handleCreateQuote(request, env);
       }
 
@@ -682,6 +1000,13 @@ export default {
       }
 
       if (url.pathname === "/api/orders" && request.method === "POST") {
+        const rl = await checkEdgeRateLimit(request, env, "orders", 15, 60);
+        if (!rl.allowed) {
+          return Response.json(
+            { error: "Too many order requests." },
+            { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+          );
+        }
         return await handleCreateOrder(request, env);
       }
 
@@ -706,6 +1031,30 @@ export default {
 
       if (url.pathname === "/api/webhooks/stripe" && request.method === "POST") {
         return await handleStripeWebhook(request, env);
+      }
+
+      if (
+        url.pathname === "/api/webhooks/zarinpal" &&
+        (request.method === "GET" || request.method === "POST")
+      ) {
+        return await handleZarinpalWebhook(request, url, env);
+      }
+
+      if (url.pathname === "/api/webhooks/printer" && request.method === "POST") {
+        return await handlePrinterWebhook(request, env);
+      }
+
+      if (
+        (url.pathname === "/api/slice" || url.pathname === "/api/slice/jobs") &&
+        request.method === "POST"
+      ) {
+        const rl = await checkEdgeRateLimit(request, env, "slice", 20, 60);
+        if (!rl.allowed) {
+          return Response.json(
+            { error: "Slicing rate limit exceeded." },
+            { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+          );
+        }
       }
 
       if (isSlicerProxyRoute(url.pathname) || url.pathname.startsWith("/api/")) {

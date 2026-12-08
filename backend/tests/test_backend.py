@@ -11,6 +11,7 @@ from app.pricing import (
     compute_stl_mesh_stats,
     compute_stl_volume_cm3,
     estimate_resin_slicing,
+    extract_gcode_preview_slices,
     parse_gcode,
     route_printer_for_dimensions,
     validate_model_bytes,
@@ -135,7 +136,7 @@ class BackendCommercialTests(unittest.TestCase):
 
     def test_queued_sla_worker_and_dedup_cache(self):
         async def run_flow():
-            q = SliceJobQueue(worker_count=1)
+            q = SliceJobQueue(worker_count=1, db_path=None)
             stl = make_box_binary_stl(30, 40, 30)
             req = SliceJobRequest(
                 ext=".stl",
@@ -166,6 +167,65 @@ class BackendCommercialTests(unittest.TestCase):
             await q.shutdown()
 
         asyncio.run(run_flow())
+
+    def test_sqlite_job_persistence_and_gcode_toolpaths(self):
+        sample_gcode = "\n".join(
+            [
+                ";LAYER:0",
+                "G0 X0 Y0 Z0.2",
+                ";TYPE:WALL-OUTER",
+                "G1 X20 Y0 E1.0",
+                "G1 X20 Y20 E2.0",
+                ";TYPE:FILL",
+                "G1 X2 Y2 E2.4",
+                ";TYPE:SUPPORT",
+                "G1 X25 Y5 E2.8",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as td:
+            gcode_path = Path(td) / "preview.gcode"
+            gcode_path.write_text(sample_gcode)
+            slices = extract_gcode_preview_slices(gcode_path)
+            self.assertEqual(len(slices), 1)
+            self.assertAlmostEqual(slices[0]["z_mm"], 0.2)
+            kinds = {seg[4] for seg in slices[0]["segments"]}
+            self.assertEqual(kinds, {"wall", "infill", "support"})
+
+            db_path = Path(td) / "jobs.sqlite3"
+            stl = make_box_binary_stl(25, 25, 25)
+            req = SliceJobRequest(
+                ext=".stl",
+                data=stl,
+                model_sha256=hashlib.sha256(stl).hexdigest(),
+                material="TOUGH_RESIN",
+                layer_height=0.05,
+                infill=100,
+                walls=3,
+                supports=False,
+                support_angle=55,
+                printer="sla_resin",
+                currency="USD",
+                tier="standard",
+                quantity=1,
+                delivery_enabled=False,
+                tax_rate_pct=0,
+                failure_risk_pct=5,
+            )
+
+            async def run_first():
+                q1 = SliceJobQueue(worker_count=1, db_path=db_path)
+                job = await q1.enqueue(req)
+                await job.wait_done()
+                await q1.shutdown()
+                return job.job_id
+
+            job_id = asyncio.run(run_first())
+            q2 = SliceJobQueue(worker_count=1, db_path=db_path)
+            restored = q2.get_job(job_id)
+            self.assertIsNotNone(restored)
+            assert restored is not None
+            self.assertEqual(restored.status, "completed")
+            self.assertGreater(len(q2._geometry_cache), 0)
 
 
 if __name__ == "__main__":

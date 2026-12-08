@@ -5,6 +5,7 @@ import {
   formatMoney,
 } from "../data/catalog";
 import { Lang, PRINTER_I18N, UI_COPY } from "../i18n/translations";
+import { formatLocalizedDate } from "../utils/dateFormat";
 import {
   fetchOrderById,
   ORDER_STATUS_SEQUENCE,
@@ -39,6 +40,7 @@ export default function OrderPortalSection({
   const [searchId, setSearchId] = useState(selectedOrderId || "");
   const [lookupErr, setLookupErr] = useState<string | null>(null);
   const [lookupBusy, setLookupBusy] = useState(false);
+  const [showWebhookSnippet, setShowWebhookSnippet] = useState(false);
 
   const activeOrder =
     orders.find((o) => o.id.toUpperCase() === selectedOrderId.toUpperCase()) ||
@@ -158,6 +160,8 @@ export default function OrderPortalSection({
               </div>
               <p className="order-customer-line">
                 {activeOrder.customerName}
+                {" · "}
+                <span>{formatLocalizedDate(activeOrder.createdAt, lang, true)}</span>
                 {activeOrder.paymentRef && (
                   <>
                     {" · "}
@@ -225,13 +229,33 @@ export default function OrderPortalSection({
                   {item.modelName} <span dir="ltr">×{item.quantity}</span>
                 </b>
                 <small dir="ltr">
-                  {item.material} · {item.layerHeight.toFixed(2)}mm ·{" "}
+                  {item.material} · {item.layerHeight.toFixed(item.material.endsWith("_RESIN") ? 3 : 2)}mm ·{" "}
                   {item.weightG.toFixed(1)}g ·{" "}
                   {formatDuration(item.printTimeSec, lang)}
                 </small>
               </div>
             ))}
           </div>
+
+          {viewMode === "operator" && (
+            <div className="snippet-disclosure">
+              <button
+                type="button"
+                className="snippet-toggle-btn"
+                onClick={() => setShowWebhookSnippet((v) => !v)}
+              >
+                {t.webhookSnippetToggle} {showWebhookSnippet ? "▴" : "▾"}
+              </button>
+              {showWebhookSnippet && (
+                <pre className="code-snippet-box" dir="ltr">
+                  {`curl -X POST https://your-worker.dev/api/webhooks/printer \\
+  -H "x-admin-token: $ADMIN_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"orderId":"${activeOrder.id}","event":"completed","telemetryNote":"OctoPrint print finished"}'`}
+                </pre>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>

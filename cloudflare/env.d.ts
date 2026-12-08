@@ -41,4 +41,6 @@ export interface Env {
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   ZARINPAL_MERCHANT_ID?: string;
+  ZARINPAL_SANDBOX?: string;
+  PRINTER_WEBHOOK_SECRET?: string;
 }

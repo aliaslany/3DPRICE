@@ -34,6 +34,17 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      - name: Verify Cloudflare Worker & Backend tests
+        run: |
+          cd frontend
+          ./node_modules/.bin/tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --strict ../cloudflare/worker.ts
+          mkdir -p /tmp/3dprice-worker-test
+          ./node_modules/.bin/esbuild ../cloudflare/worker.ts --bundle --platform=neutral --format=esm --outfile=/tmp/3dprice-worker-test/worker.mjs
+          WORKER_BUNDLE=/tmp/3dprice-worker-test/worker.mjs node --test ../cloudflare/worker.test.mjs
+          cd ../backend
+          python3 -m unittest discover -s tests -v
+          python3 -m py_compile app/main.py app/pricing.py app/slice_queue.py
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 

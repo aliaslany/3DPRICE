@@ -4,7 +4,8 @@ import {
   formatDuration,
   formatMoney,
 } from "../data/catalog";
-import { Lang, TIER_I18N, UI_COPY } from "../i18n/translations";
+import { Lang, PRINTER_I18N, TIER_I18N, UI_COPY } from "../i18n/translations";
+import { formatLocalizedDate } from "../utils/dateFormat";
 import { publishShareableQuote, SharedQuoteDocument } from "../utils/quoteShare";
 
 type Props = {
@@ -23,6 +24,8 @@ export default function QuoteSheetModal({
   onClose,
 }: Props) {
   const [customerName, setCustomerName] = useState(doc.customerName || "");
+  const [taxId, setTaxId] = useState(doc.taxId || "");
+  const [isOfficialInvoice, setIsOfficialInvoice] = useState(Boolean(doc.isOfficialInvoice));
   const [projectNotes, setProjectNotes] = useState(doc.projectNotes || "");
   const [sharingBusy, setSharingBusy] = useState(false);
   const [shareMsg, setShareMsg] = useState<string | null>(null);
@@ -31,18 +34,7 @@ export default function QuoteSheetModal({
   const t = UI_COPY[lang];
   const currency = CURRENCIES[doc.currency] || CURRENCIES.IRR;
   const tierMeta = TIER_I18N[lang][doc.shopTierId] || TIER_I18N[lang].standard;
-
-  const formattedDate = (() => {
-    try {
-      return new Intl.DateTimeFormat(lang === "fa" ? "fa-IR" : "en-US", {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-      }).format(new Date(doc.createdAt));
-    } catch {
-      return doc.createdAt.slice(0, 10);
-    }
-  })();
+  const formattedDate = formatLocalizedDate(doc.createdAt, lang);
 
   const handleShareLink = async () => {
     setSharingBusy(true);
@@ -53,6 +45,8 @@ export default function QuoteSheetModal({
           ...doc,
           id: activeId,
           customerName: customerName.trim() || undefined,
+          taxId: taxId.trim() || undefined,
+          isOfficialInvoice,
           projectNotes: projectNotes.trim() || undefined,
         },
         apiBase
@@ -121,7 +115,9 @@ export default function QuoteSheetModal({
             <span className="sheet-badge">PC</span>
             <div>
               <strong>PrintCost · 3DPRICE</strong>
-              <small>{t.sheetSubtitle}</small>
+              <small>
+                {isOfficialInvoice ? t.officialInvoiceBadge : t.sheetSubtitle}
+              </small>
             </div>
           </div>
           <div className="sheet-meta">
@@ -152,6 +148,16 @@ export default function QuoteSheetModal({
               />
             </label>
             <label>
+              {t.taxIdLabel}
+              <input
+                type="text"
+                dir="ltr"
+                placeholder={t.taxIdPlaceholder}
+                value={taxId}
+                onChange={(e) => setTaxId(e.target.value)}
+              />
+            </label>
+            <label>
               {t.projectNotesLabel}
               <input
                 type="text"
@@ -160,12 +166,25 @@ export default function QuoteSheetModal({
                 onChange={(e) => setProjectNotes(e.target.value)}
               />
             </label>
+            <label className="sheet-inline-check">
+              <input
+                type="checkbox"
+                checked={isOfficialInvoice}
+                onChange={(e) => setIsOfficialInvoice(e.target.checked)}
+              />
+              <span>{t.officialInvoiceToggle}</span>
+            </label>
           </div>
-          {(customerName || projectNotes) && (
+          {(customerName || taxId || projectNotes || isOfficialInvoice) && (
             <div className="print-only-buyer">
               {customerName && (
                 <p>
                   <strong>{t.buyerNameLabel}:</strong> {customerName}
+                </p>
+              )}
+              {taxId && (
+                <p>
+                  <strong>{t.taxIdLabel}:</strong> <span dir="ltr">{taxId}</span>
                 </p>
               )}
               {projectNotes && (
@@ -188,6 +207,12 @@ export default function QuoteSheetModal({
           <div className="sheet-specs">
             <h3>{doc.modelName}</h3>
             <div className="spec-table">
+              {doc.printerId && (
+                <div>
+                  <span>{t.printerLabel}</span>
+                  <b>{PRINTER_I18N[lang][doc.printerId]?.name || doc.printerId}</b>
+                </div>
+              )}
               <div>
                 <span>{t.colDims}</span>
                 <b dir="ltr">

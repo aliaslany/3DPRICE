@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from contextlib import closing
 import asyncio
 import hashlib
+import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -18,6 +22,7 @@ from app.pricing import (
     calculate_authoritative_quote,
     compute_stl_mesh_stats,
     estimate_resin_slicing,
+    extract_gcode_preview_slices,
     parse_gcode,
     route_printer_for_dimensions,
 )
@@ -35,6 +40,7 @@ SLICE_MAX_RAM_BYTES = int(os.getenv("SLICE_MAX_RAM_MB", "2048")) * 1024 * 1024
 SLICE_MAX_FILE_BYTES = int(os.getenv("SLICE_MAX_FILE_MB", "256")) * 1024 * 1024
 SLICE_WORKERS = max(1, int(os.getenv("SLICE_WORKERS", "2")))
 MAX_JOB_HISTORY = 250
+DEFAULT_SLICE_DB_PATH = os.getenv("SLICE_DB_PATH", "/tmp/3dprice_jobs.sqlite3")
 
 
 class SlicerError(Exception):
@@ -76,7 +82,18 @@ class SliceJob:
     result: Optional[dict] = None
     error: Optional[str] = None
     status_code: int = 200
-    done_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    done_event: Optional[asyncio.Event] = field(default=None, repr=False)
+
+    def mark_done(self) -> None:
+        if self.done_event is not None:
+            self.done_event.set()
+
+    async def wait_done(self) -> None:
+        if self.status in {"completed", "failed"}:
+            return
+        if self.done_event is None:
+            self.done_event = asyncio.Event()
+        await self.done_event.wait()
 
 
 def _sandbox_preexec() -> None:
@@ -158,19 +175,100 @@ def _slice_cache_key(req: SliceJobRequest, routed_printer: str) -> str:
 
 
 class SliceJobQueue:
-    """Async queued worker pool for sandboxed FDM CuraEngine & MSLA Resin slicing."""
+    """Async queued worker pool with SQLite job/cache persistence & sandboxed CuraEngine."""
 
-    def __init__(self, worker_count: int = SLICE_WORKERS):
+    def __init__(
+        self,
+        worker_count: int = SLICE_WORKERS,
+        db_path: Optional[str | Path] = DEFAULT_SLICE_DB_PATH,
+    ):
         self.worker_count = max(1, worker_count)
-        self._queue: asyncio.Queue[Tuple[str, SliceJobRequest]] = asyncio.Queue()
+        self._db_path = str(db_path) if db_path else ""
+        self._db_lock = threading.Lock()
+        self._queue: Optional[asyncio.Queue[Tuple[str, SliceJobRequest]]] = None
         self._jobs: Dict[str, SliceJob] = {}
         self._geometry_cache: Dict[str, dict] = {}
         self._workers: List[asyncio.Task] = []
         self._started = False
+        self._init_db()
+
+    def _init_db(self) -> None:
+        if not self._db_path:
+            return
+        try:
+            if self._db_path != ":memory:":
+                Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+            with self._db_lock, closing(sqlite3.connect(self._db_path)) as conn, conn:
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS slice_cache (
+                        cache_key TEXT PRIMARY KEY,
+                        created_at REAL NOT NULL,
+                        metrics_json TEXT NOT NULL
+                    )"""
+                )
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS slice_jobs (
+                        job_id TEXT PRIMARY KEY,
+                        status TEXT NOT NULL,
+                        printer TEXT NOT NULL,
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        cached INTEGER NOT NULL DEFAULT 0,
+                        result_json TEXT,
+                        error TEXT,
+                        status_code INTEGER NOT NULL DEFAULT 200
+                    )"""
+                )
+                for key, raw in conn.execute(
+                    "SELECT cache_key, metrics_json FROM slice_cache ORDER BY created_at DESC LIMIT ?",
+                    (MAX_JOB_HISTORY,),
+                ):
+                    self._geometry_cache[key] = json.loads(raw)
+        except Exception:
+            self._db_path = ""
+
+    def _persist_cache(self, cache_key: str, geom_metrics: dict) -> None:
+        self._geometry_cache[cache_key] = geom_metrics
+        if not self._db_path:
+            return
+        try:
+            with self._db_lock, closing(sqlite3.connect(self._db_path)) as conn, conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO slice_cache (cache_key, created_at, metrics_json) VALUES (?, ?, ?)",
+                    (cache_key, time.time(), json.dumps(geom_metrics)),
+                )
+        except Exception:
+            pass
+
+    def _persist_job(self, job: SliceJob) -> None:
+        if not self._db_path:
+            return
+        try:
+            with self._db_lock, closing(sqlite3.connect(self._db_path)) as conn, conn:
+                conn.execute(
+                    """INSERT OR REPLACE INTO slice_jobs
+                    (job_id, status, printer, created_at, updated_at, cached, result_json, error, status_code)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        job.job_id,
+                        job.status,
+                        job.printer,
+                        job.created_at,
+                        job.updated_at,
+                        1 if job.cached else 0,
+                        json.dumps(job.result) if job.result is not None else None,
+                        job.error,
+                        job.status_code,
+                    ),
+                )
+        except Exception:
+            pass
 
     def ensure_started(self) -> None:
         if self._started:
             return
+        if self._queue is None:
+            self._queue = asyncio.Queue()
         self._started = True
         for idx in range(self.worker_count):
             task = asyncio.create_task(self._worker_loop(idx))
@@ -193,12 +291,40 @@ class SliceJobQueue:
                 self._jobs.pop(old.job_id, None)
 
     def get_job(self, job_id: str) -> Optional[SliceJob]:
-        return self._jobs.get(job_id)
+        job = self._jobs.get(job_id)
+        if job is not None or not self._db_path:
+            return job
+        try:
+            with self._db_lock, closing(sqlite3.connect(self._db_path)) as conn, conn:
+                row = conn.execute(
+                    """SELECT job_id, status, printer, created_at, updated_at, cached, result_json, error, status_code
+                    FROM slice_jobs WHERE job_id = ?""",
+                    (job_id,),
+                ).fetchone()
+                if not row:
+                    return None
+                loaded = SliceJob(
+                    job_id=row[0],
+                    status=row[1],
+                    printer=row[2],
+                    created_at=row[3],
+                    updated_at=row[4],
+                    cached=bool(row[5]),
+                    result=json.loads(row[6]) if row[6] else None,
+                    error=row[7],
+                    status_code=row[8],
+                )
+                if loaded.status in {"completed", "failed"}:
+                    loaded.mark_done()
+                self._jobs[job_id] = loaded
+                return loaded
+        except Exception:
+            return None
 
     def queue_stats(self) -> dict:
         return {
             "workers": self.worker_count,
-            "pending": self._queue.qsize(),
+            "pending": self._queue.qsize() if self._queue is not None else 0,
             "jobs_tracked": len(self._jobs),
             "cached_slices": len(self._geometry_cache),
         }
@@ -226,9 +352,11 @@ class SliceJobQueue:
                 updated_at=now,
                 cached=True,
                 result=result,
+                done_event=asyncio.Event(),
             )
-            job.done_event.set()
+            job.mark_done()
             self._jobs[job_id] = job
+            self._persist_job(job)
             return job
 
         job = SliceJob(
@@ -237,14 +365,17 @@ class SliceJobQueue:
             printer=routed_printer,
             created_at=now,
             updated_at=now,
+            done_event=asyncio.Event(),
         )
         self._jobs[job_id] = job
+        self._persist_job(job)
+        assert self._queue is not None
         await self._queue.put((job_id, req))
         return job
 
     async def run_and_wait(self, req: SliceJobRequest) -> dict:
         job = await self.enqueue(req)
-        await job.done_event.wait()
+        await job.wait_done()
         if job.status == "failed":
             raise SlicerError(job.status_code, job.error or "Slicing failed.")
         assert job.result is not None
@@ -282,6 +413,7 @@ class SliceJobQueue:
             "support_weight_g": geom_metrics["support_weight_g"],
             "print_time_sec": geom_metrics["print_time_sec"],
             "layers": geom_metrics["layers"],
+            "toolpaths": geom_metrics.get("toolpaths", []),
             "model_sha256": req.model_sha256,
             "pricing_authoritative": req.admin_overrides is None,
             "cached": cached,
@@ -292,6 +424,7 @@ class SliceJobQueue:
     async def _process_job(self, job: SliceJob, req: SliceJobRequest) -> None:
         job.status = "slicing"
         job.updated_at = time.time()
+        self._persist_job(job)
 
         stats = (
             compute_stl_mesh_stats(req.data)
@@ -315,11 +448,13 @@ class SliceJobQueue:
                 "support_weight_g": support_grams,
                 "print_time_sec": seconds,
                 "layers": layers,
+                "toolpaths": [],
             }
-            self._geometry_cache[cache_key] = geom_metrics
+            self._persist_cache(cache_key, geom_metrics)
             job.result = self._build_response(req, routed_printer, route_note, geom_metrics, cached=False)
             job.status = "completed"
             job.updated_at = time.time()
+            self._persist_job(job)
             return
 
         if not shutil.which(CURA_BIN):
@@ -354,6 +489,7 @@ class SliceJobQueue:
 
             density = MATERIAL_DENSITIES.get(req.material, 1.24)
             seconds, grams, support_grams, layers = parse_gcode(out, density)
+            toolpaths = extract_gcode_preview_slices(out)
             geom_metrics = {
                 "volume_cm3": stats["volume_cm3"],
                 "dims_mm": stats["dims_mm"],
@@ -361,15 +497,18 @@ class SliceJobQueue:
                 "support_weight_g": support_grams,
                 "print_time_sec": seconds,
                 "layers": layers,
+                "toolpaths": toolpaths,
             }
-            self._geometry_cache[cache_key] = geom_metrics
+            self._persist_cache(cache_key, geom_metrics)
             job.result = self._build_response(req, routed_printer, route_note, geom_metrics, cached=False)
             job.status = "completed"
             job.updated_at = time.time()
+            self._persist_job(job)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     async def _worker_loop(self, _worker_idx: int) -> None:
+        assert self._queue is not None
         while True:
             job_id, req = await self._queue.get()
             job = self._jobs.get(job_id)
@@ -383,16 +522,19 @@ class SliceJobQueue:
                 job.status_code = exc.status_code
                 job.error = exc.detail
                 job.updated_at = time.time()
+                self._persist_job(job)
             except subprocess.TimeoutExpired:
                 job.status = "failed"
                 job.status_code = 504
                 job.error = "Slicing exceeded sandboxed CPU time limit."
                 job.updated_at = time.time()
+                self._persist_job(job)
             except Exception as exc:
                 job.status = "failed"
                 job.status_code = 500
                 job.error = str(exc) or "Unexpected slicer error."
                 job.updated_at = time.time()
+                self._persist_job(job)
             finally:
-                job.done_event.set()
+                job.mark_done()
                 self._queue.task_done()

@@ -76,9 +76,9 @@ function roundedRectPoints(w: number, d: number, r: number, count: number): THRE
 }
 
 export function buildParametricGeometry(params: ParametricParams): THREE.BufferGeometry {
-  const w = Math.max(12, Math.min(200, params.width));
-  const d = Math.max(12, Math.min(200, params.depth));
-  const h = Math.max(10, Math.min(220, params.height));
+  const w = Math.max(12, Math.min(340, params.width));
+  const d = Math.max(12, Math.min(340, params.depth));
+  const h = Math.max(10, Math.min(390, params.height));
   const wall = Math.max(2, Math.min(20, params.wall));
 
   if (params.kind === "bracket") {

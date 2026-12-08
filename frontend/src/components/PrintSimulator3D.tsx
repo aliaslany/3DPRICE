@@ -4,7 +4,8 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import { ThreeMFLoader } from "three/examples/jsm/loaders/3MFLoader.js";
-import { BUILD_VOLUME_MM, MATERIALS, MaterialId } from "../data/catalog";
+import { BUILD_VOLUME_MM, MATERIALS, MaterialId, PrinterId } from "../data/catalog";
+import { analyzeGeometryDfm, DfmAnalysis } from "../engine/dfmAnalyzer";
 import {
   computeOrientationCandidates,
   extractGeometryAnalysis,
@@ -13,6 +14,10 @@ import {
   RotationSteps,
   SupportPillar,
 } from "../engine/meshAnalyzer";
+import {
+  BackendToolpathLayer,
+  buildLayerToolpaths,
+} from "../engine/toolpathGenerator";
 
 export type { RotationSteps };
 
@@ -20,6 +25,7 @@ type Props = {
   file: File | null;
   parametricGeometry: THREE.BufferGeometry | null;
   buildVolumeMm?: { x: number; y: number; z: number };
+  printerId?: PrinterId;
   scalePct: number;
   unitMultiplier: number;
   rotation: RotationSteps;
@@ -27,6 +33,11 @@ type Props = {
   filamentHex: string;
   wireframe: boolean;
   showOverhangs: boolean;
+  showDfmHeatmap?: boolean;
+  showToolpaths?: boolean;
+  infillPct?: number;
+  wallCount?: number;
+  backendToolpaths?: BackendToolpathLayer[] | null;
   supportAngle: number;
   supportsEnabled: boolean;
   supportPillars: SupportPillar[];
@@ -35,6 +46,7 @@ type Props = {
   autoRotate: boolean;
   cameraResetNonce: number;
   onAnalysis: (analysis: GeometryAnalysis) => void;
+  onDfmAnalysis?: (dfm: DfmAnalysis) => void;
   onOrientationCandidates?: (candidates: OrientationCandidate[]) => void;
   onLoadError?: (msg: string | null) => void;
 };
@@ -76,7 +88,11 @@ function makeMaterial(
 function disposeObject(obj: THREE.Object3D | null) {
   if (!obj) return;
   obj.traverse((n) => {
-    if (n instanceof THREE.Mesh) {
+    if (
+      n instanceof THREE.Mesh ||
+      n instanceof THREE.LineSegments ||
+      n instanceof THREE.Line
+    ) {
       n.geometry?.dispose?.();
       if (Array.isArray(n.material)) {
         n.material.forEach((m) => m.dispose?.());
@@ -87,14 +103,19 @@ function disposeObject(obj: THREE.Object3D | null) {
   });
 }
 
-function applyOverhangVertexColors(
+function applyDiagnosticVertexColors(
   root: THREE.Object3D,
   filamentHex: string,
-  supportAngle: number
+  supportAngle: number,
+  paintOverhangs: boolean,
+  paintThinWalls: boolean,
+  thinTris: Set<number>
 ) {
   root.updateMatrixWorld(true);
   const baseColor = new THREE.Color(filamentHex);
   const overhangColor = new THREE.Color("#ff6b57");
+  const thinColor = new THREE.Color("#f59e0b");
+  const bothColor = new THREE.Color("#ec4899");
   const sinThreshold = Math.sin((supportAngle * Math.PI) / 180);
 
   const v0 = new THREE.Vector3();
@@ -103,6 +124,8 @@ function applyOverhangVertexColors(
   const e1 = new THREE.Vector3();
   const e2 = new THREE.Vector3();
   const cross = new THREE.Vector3();
+
+  let runningTri = 0;
 
   root.traverse((node) => {
     if (!(node instanceof THREE.Mesh) || node.userData?.isHelper) return;
@@ -114,6 +137,7 @@ function applyOverhangVertexColors(
     const mat = node.matrixWorld;
 
     for (let i = 0; i < pos.count; i += 3) {
+      const triIdx = runningTri++;
       v0.fromBufferAttribute(pos, i).applyMatrix4(mat);
       v1.fromBufferAttribute(pos, i + 1).applyMatrix4(mat);
       v2.fromBufferAttribute(pos, i + 2).applyMatrix4(mat);
@@ -125,8 +149,16 @@ function applyOverhangVertexColors(
       const ny = area2 > 1e-6 ? cross.y / area2 : 0;
       const cy = (v0.y + v1.y + v2.y) / 3;
 
-      const isOverhang = cy > 0.5 && ny < -sinThreshold;
-      const col = isOverhang ? overhangColor : baseColor;
+      const isOverhang = paintOverhangs && cy > 0.5 && ny < -sinThreshold;
+      const isThin = paintThinWalls && thinTris.has(triIdx);
+      const col =
+        isOverhang && isThin
+          ? bothColor
+          : isThin
+          ? thinColor
+          : isOverhang
+          ? overhangColor
+          : baseColor;
 
       for (let k = 0; k < 3; k++) {
         const idx = (i + k) * 3;
@@ -148,6 +180,7 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
     file,
     parametricGeometry,
     buildVolumeMm = BUILD_VOLUME_MM,
+    printerId = "generic_fdm_220",
     scalePct,
     unitMultiplier,
     rotation,
@@ -155,6 +188,11 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
     filamentHex,
     wireframe,
     showOverhangs,
+    showDfmHeatmap = false,
+    showToolpaths = true,
+    infillPct = 20,
+    wallCount = 3,
+    backendToolpaths = null,
     supportAngle,
     supportsEnabled,
     supportPillars,
@@ -163,6 +201,7 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
     autoRotate,
     cameraResetNonce,
     onAnalysis,
+    onDfmAnalysis,
     onOrientationCandidates,
     onLoadError,
   },
@@ -178,6 +217,9 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
   const loadedModelRef = useRef<THREE.Object3D | null>(null);
   const supportMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const slicePlaneHelperRef = useRef<THREE.Group | null>(null);
+  const toolpathGroupRef = useRef<THREE.Group | null>(null);
+  const thinTriRef = useRef<Set<number>>(new Set());
+  const latestAnalysisRef = useRef<GeometryAnalysis | null>(null);
   const clipPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(0, -1, 0), 250));
   const wasParametricRef = useRef<boolean>(false);
 
@@ -186,6 +228,9 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
 
   const onAnalysisRef = useRef(onAnalysis);
   onAnalysisRef.current = onAnalysis;
+
+  const onDfmRef = useRef(onDfmAnalysis);
+  onDfmRef.current = onDfmAnalysis;
 
   const onLoadErrorRef = useRef(onLoadError);
   onLoadErrorRef.current = onLoadError;
@@ -198,6 +243,8 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
     filamentHex,
     wireframe,
     showOverhangs,
+    showDfmHeatmap,
+    printerId,
     supportAngle,
     clipEnabled,
     scalePct,
@@ -209,6 +256,8 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
     filamentHex,
     wireframe,
     showOverhangs,
+    showDfmHeatmap,
+    printerId,
     supportAngle,
     clipEnabled,
     scalePct,
@@ -290,11 +339,16 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
     scene.add(pivot);
     pivotRef.current = pivot;
 
-    // Active slice cutaway visual ring
+    // Active slice cutaway visual ring & cross-section toolpath overlay
     const sliceGroup = new THREE.Group();
     sliceGroup.visible = false;
     scene.add(sliceGroup);
     slicePlaneHelperRef.current = sliceGroup;
+
+    const toolpathGroup = new THREE.Group();
+    toolpathGroup.visible = false;
+    scene.add(toolpathGroup);
+    toolpathGroupRef.current = toolpathGroup;
 
     const resize = () => {
       if (!host.clientWidth || !host.clientHeight) return;
@@ -325,6 +379,7 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
       disposeObject(pivot);
       disposeObject(chamberGroup);
       disposeObject(sliceGroup);
+      disposeObject(toolpathGroup);
       renderer.dispose();
       if (renderer.domElement.parentElement === host) {
         host.removeChild(renderer.domElement);
@@ -466,7 +521,7 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
           opts.materialId,
           opts.filamentHex,
           opts.wireframe,
-          opts.showOverhangs,
+          opts.showOverhangs || opts.showDfmHeatmap,
           opts.clipEnabled ? clipPlaneRef.current : null
         )
       );
@@ -497,7 +552,7 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
               opts.materialId,
               opts.filamentHex,
               opts.wireframe,
-              opts.showOverhangs,
+              opts.showOverhangs || opts.showDfmHeatmap,
               opts.clipEnabled ? clipPlaneRef.current : null
             )
           );
@@ -546,12 +601,24 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
     }
     obj.updateMatrixWorld(true);
 
-    if (opts.showOverhangs) {
-      applyOverhangVertexColors(obj, opts.filamentHex, opts.supportAngle);
+    const analysis = extractGeometryAnalysis(obj);
+    latestAnalysisRef.current = analysis;
+    const dfm = analyzeGeometryDfm(obj, analysis, null, opts.printerId, opts.supportAngle);
+    thinTriRef.current = dfm.thinTriIndices;
+
+    if (opts.showOverhangs || opts.showDfmHeatmap) {
+      applyDiagnosticVertexColors(
+        obj,
+        opts.filamentHex,
+        opts.supportAngle,
+        opts.showOverhangs,
+        opts.showDfmHeatmap,
+        thinTriRef.current
+      );
     }
 
-    const analysis = extractGeometryAnalysis(obj);
     onAnalysisRef.current(analysis);
+    onDfmRef.current?.(dfm);
     if (recomputeCandidates && onCandidatesRef.current) {
       onCandidatesRef.current(computeOrientationCandidates(obj, s));
     }
@@ -582,29 +649,104 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rotation.x, rotation.y, rotation.z]);
 
-  // Fast 60fps clip-plane position update without reallocating materials
+  // Fast 60fps clip-plane position update & toolpath contour rendering
   useEffect(() => {
     clipPlaneRef.current.constant = clipHeightMm;
     if (slicePlaneHelperRef.current) {
       slicePlaneHelperRef.current.visible = clipEnabled;
       slicePlaneHelperRef.current.position.y = clipHeightMm;
     }
-  }, [clipEnabled, clipHeightMm]);
 
-  // Update shader materials & overhang vertex colors
+    const tpGroup = toolpathGroupRef.current;
+    if (!tpGroup) return;
+    disposeObject(tpGroup);
+    tpGroup.clear();
+
+    const obj = loadedModelRef.current;
+    if (!clipEnabled || !showToolpaths || !obj) {
+      tpGroup.visible = false;
+      return;
+    }
+
+    const slice = buildLayerToolpaths(
+      obj,
+      clipHeightMm,
+      infillPct,
+      wallCount,
+      supportsEnabled ? supportPillars : [],
+      backendToolpaths
+    );
+
+    const addSegLayer = (pts: Float32Array, color: number, opacity = 0.95) => {
+      if (pts.length < 6) return;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(pts, 3));
+      const m = new THREE.LineBasicMaterial({
+        color,
+        transparent: opacity < 1,
+        opacity,
+        depthTest: false,
+      });
+      const lines = new THREE.LineSegments(g, m);
+      lines.userData.isHelper = true;
+      lines.renderOrder = 3;
+      tpGroup.add(lines);
+    };
+
+    addSegLayer(slice.infillPts, 0xaaa0ff, 0.85);
+    addSegLayer(slice.supportPts, 0xf4b66c, 0.85);
+    addSegLayer(slice.wallPts, 0x6ce5c1, 1.0);
+    tpGroup.visible = true;
+  }, [
+    clipEnabled,
+    clipHeightMm,
+    showToolpaths,
+    infillPct,
+    wallCount,
+    supportsEnabled,
+    supportPillars,
+    backendToolpaths,
+    scalePct,
+    unitMultiplier,
+    rotation.x,
+    rotation.y,
+    rotation.z,
+  ]);
+
+  // Update shader materials & overhang / thin-wall vertex colors
   useEffect(() => {
     const obj = loadedModelRef.current;
     if (!obj) return;
 
-    if (showOverhangs) {
-      applyOverhangVertexColors(obj, filamentHex, supportAngle);
+    if (latestAnalysisRef.current) {
+      const dfm = analyzeGeometryDfm(
+        obj,
+        latestAnalysisRef.current,
+        null,
+        printerId,
+        supportAngle
+      );
+      thinTriRef.current = dfm.thinTriIndices;
+      onDfmRef.current?.(dfm);
+    }
+
+    const useColors = showOverhangs || showDfmHeatmap;
+    if (useColors) {
+      applyDiagnosticVertexColors(
+        obj,
+        filamentHex,
+        supportAngle,
+        showOverhangs,
+        showDfmHeatmap,
+        thinTriRef.current
+      );
     }
 
     const mat = makeMaterial(
       materialId,
       filamentHex,
       wireframe,
-      showOverhangs,
+      useColors,
       clipEnabled ? clipPlaneRef.current : null
     );
 
@@ -619,7 +761,16 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
       }
     });
     mat.dispose();
-  }, [materialId, filamentHex, wireframe, showOverhangs, supportAngle, clipEnabled]);
+  }, [
+    materialId,
+    filamentHex,
+    wireframe,
+    showOverhangs,
+    showDfmHeatmap,
+    printerId,
+    supportAngle,
+    clipEnabled,
+  ]);
 
   // Render simulated support pillars under overhangs
   useEffect(() => {
