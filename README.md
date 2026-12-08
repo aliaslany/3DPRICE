@@ -35,8 +35,9 @@ The repository contains a Cloudflare Worker that:
 
 - serves the compiled Vite SPA as static assets
 - provides SPA fallback routing
-- optionally persists shareable quotes in **Cloudflare D1** (`/api/quotes`) and deduplicates 3D models by SHA-256 in **Cloudflare R2** (`/api/models/dedup`)
-- proxies `/api/slice` and `/health` to the private/production FastAPI origin
+- persists shareable quotes (`/api/quotes`) and production orders (`/api/orders`) in **Cloudflare D1** and deduplicates 3D models by SHA-256 in **Cloudflare R2** (`/api/models/dedup`)
+- handles payment initiation & verified webhooks (`/api/orders/:id/pay`, `/api/webhooks/stripe`) for **Zarinpal**, **Stripe**, bank transfers, and sandbox confirmation
+- proxies `/api/slice`, `/api/slice/jobs`, `/api/printers`, and `/health` to the private/production FastAPI origin
 - keeps browser requests same-origin, avoiding frontend CORS complexity
 - enables Workers logs & traces via `cloudflare/wrangler.jsonc`
 
@@ -50,6 +51,10 @@ Configure these **GitHub repository variables/secrets**:
 | `VITE_API_URL` | Variable | Optional direct API URL; normally leave empty |
 | `CLOUDFLARE_ACCOUNT_ID` | Secret | Cloudflare account identifier |
 | `CLOUDFLARE_API_TOKEN` | Secret | Scoped Cloudflare deployment token |
+| `STRIPE_SECRET_KEY` | Worker Secret | Optional Stripe Checkout Sessions key |
+| `STRIPE_WEBHOOK_SECRET` | Worker Secret | Stripe HMAC webhook verification secret |
+| `ZARINPAL_MERCHANT_ID` | Worker Secret | Optional Zarinpal v4 merchant ID |
+| `ADMIN_TOKEN` | Worker Secret | Bearer token for `PATCH /api/orders/:id/status` |
 
 For the recommended setup, leave `VITE_API_URL` empty. The frontend calls `/api/slice`, and the Worker forwards it to `BACKEND_ORIGIN`.
 
@@ -97,17 +102,15 @@ The browser remains responsible for model visualization and interaction. CuraEng
 
 ### Current product
 
-- Interactive Three.js **3D Object Simulator** on a calibrated `220 × 220 × 250 mm` FDM build chamber
+- Interactive Three.js **3D Object Simulator** with dynamic build chambers for **Standard FDM (`220 × 220 × 250 mm`)**, **Large-Format FDM (`350 × 350 × 400 mm`)**, and **Industrial MSLA Resin (`192 × 120 × 240 mm`)** plus **Smart Auto-Routing**
 - **6 built-in sample STL objects** (`Cantilever L-Bracket`, `20-Tooth Spur Gear`, `Ergonomic Phone Stand`, `Twisted Ribbed Planter`, `Sensor Housing Tray`, `20mm Calibration Cube`)
 - **Parametric 3D Builder** (`Cantilever Bracket`, `Hollow Enclosure`, `Flanged Cylinder`, `Precision Torus`) with live dimension sliders and `.STL` export
-- STL / OBJ / 3MF upload and drag & drop
-- Real-time Scale (`25%–250%`), 90° X/Y/Z orientation rotation, filament color swatches, wireframe, and camera controls
+- STL / OBJ / 3MF upload, drag & drop, **Auto-Orient**, and CAD **Unit Rescue** (`cm / in / m → mm`)
 - **Overhang Analyzer & Simulated Support Pillars** driven by configurable `supportAngle` (`35°–75°`)
 - **Layer-by-Layer Print Simulator** with Play/Pause animation and Z-height cutaway slider
-- **8 sample currencies** (`USD`, `EUR`, `GBP`, `IRR / Toman`, `CAD`, `AED`, `TRY`, `JPY`) and **3 shop pricing tiers** (`Maker Farm`, `Standard Studio`, `Express Bureau`)
-- Live **Sample Objects & Multi-Currency Price Matrix** with batch quantity amortization (`×1` to `×25`)
-- Transparent cost breakdown bar, quality sensitivity tiers (`Draft`, `Standard`, `Fine`), saved quote basket, and JSON/text quote export
-- Optional CuraEngine G-code slicing verification through FastAPI (`POST /api/slice`)
+- **8 sample currencies** (`USD`, `EUR`, `GBP`, `IRR / Toman`, `CAD`, `AED`, `TRY`, `JPY`), **7 materials** (`PLA`, `PETG`, `ABS`, `TPU`, `STANDARD_RESIN`, `TOUGH_RESIN`, `CLEAR_RESIN`), and **3 shop pricing tiers**
+- Queued & POSIX-sandboxed CuraEngine slicing worker pool (`POST /api/slice/jobs`, `GET /api/slice/jobs/{job_id}`) with SHA-256 deduplication and hardened non-root `backend/docker-compose.yml`
+- Printable A4 PDF / Share Link quotes, **Checkout & Payment Gateway modal**, and **7-stage Order Status Portal** (`#orders`)
 
 ## Local development
 
@@ -127,15 +130,20 @@ If you want to call a remote slicer API directly instead, create `frontend/.env.
 VITE_API_URL=https://your-slicer-api.example.com
 ```
 
-### Backend
+### Backend (Queued & Sandboxed Worker Pool)
+
+```bash
+cd backend
+docker compose up --build
+```
+
+Or run directly with Uvicorn (`CuraEngine` in `PATH` or `CURA_ENGINE` configured):
 
 ```bash
 cd backend
 pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
-
-CuraEngine must be available in `PATH`, or configured with `CURA_ENGINE`.
 
 ## Cloudflare deployment
 
@@ -158,12 +166,11 @@ The commercial experience is deliberately centered on the pricing workflow rathe
 - [x] Quote history & persisted basket
 - [x] PDF quotations & shareable links
 - [x] Server-authoritative FastAPI pricing & upload validation
-- [ ] Customer accounts
-- [ ] Orders
-- [ ] Payments
-- [ ] Production queue
-- [ ] Admin dashboard
-- [ ] Printer profiles when they become useful to the pricing workflow
+- [x] Queued & sandboxed CuraEngine slicing workers
+- [x] Multi-printer (`220mm`, `350mm`, `MSLA Resin`) routing
+- [x] Orders, payment checkout (Zarinpal / Stripe / sandbox), and live status portal
+- [ ] Customer accounts & SSO
+- [ ] Operator multi-farm fleet dashboard
 
 ## Pricing model
 

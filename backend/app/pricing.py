@@ -21,61 +21,155 @@ MATERIAL_DENSITIES: Dict[str, float] = {
     "PETG": 1.27,
     "ABS": 1.04,
     "TPU": 1.21,
+    "STANDARD_RESIN": 1.18,
+    "TOUGH_RESIN": 1.19,
+    "CLEAR_RESIN": 1.15,
+}
+
+PRINTER_PROFILES: Dict[str, dict] = {
+    "generic_fdm_220": {
+        "id": "generic_fdm_220",
+        "name": "Generic FDM 220",
+        "process": "FDM",
+        "build_volume_mm": {"x": 220.0, "y": 220.0, "z": 250.0},
+        "machineMultiplier": 1.0,
+        "profile_file": "generic_fdm_220.json",
+    },
+    "large_fdm_350": {
+        "id": "large_fdm_350",
+        "name": "Large Format FDM 350",
+        "process": "FDM",
+        "build_volume_mm": {"x": 350.0, "y": 350.0, "z": 400.0},
+        "machineMultiplier": 1.55,
+        "profile_file": "large_fdm_350.json",
+    },
+    "sla_resin": {
+        "id": "sla_resin",
+        "name": "Industrial MSLA Resin",
+        "process": "SLA",
+        "build_volume_mm": {"x": 192.0, "y": 120.0, "z": 240.0},
+        "machineMultiplier": 1.4,
+        "profile_file": "sla_resin.json",
+    },
 }
 
 # Authoritative server-side rates synchronized with frontend/src/data/catalog.ts
 CURRENCIES: Dict[str, dict] = {
     "IRR": {
-        "filamentPerKg": {"PLA": 900000, "PETG": 1100000, "ABS": 1050000, "TPU": 1450000},
+        "filamentPerKg": {
+            "PLA": 900000,
+            "PETG": 1100000,
+            "ABS": 1050000,
+            "TPU": 1450000,
+            "STANDARD_RESIN": 2400000,
+            "TOUGH_RESIN": 3200000,
+            "CLEAR_RESIN": 2900000,
+        },
         "machinePerHour": 65000,
         "labor": 150000,
         "delivery": 120000,
         "minOrderFee": 250000,
     },
     "USD": {
-        "filamentPerKg": {"PLA": 22, "PETG": 26, "ABS": 27, "TPU": 35},
+        "filamentPerKg": {
+            "PLA": 22,
+            "PETG": 26,
+            "ABS": 27,
+            "TPU": 35,
+            "STANDARD_RESIN": 48,
+            "TOUGH_RESIN": 68,
+            "CLEAR_RESIN": 60,
+        },
         "machinePerHour": 4.5,
         "labor": 5.5,
         "delivery": 8.5,
         "minOrderFee": 12.0,
     },
     "EUR": {
-        "filamentPerKg": {"PLA": 21, "PETG": 24.5, "ABS": 25.5, "TPU": 33},
+        "filamentPerKg": {
+            "PLA": 21,
+            "PETG": 24.5,
+            "ABS": 25.5,
+            "TPU": 33,
+            "STANDARD_RESIN": 45,
+            "TOUGH_RESIN": 63,
+            "CLEAR_RESIN": 56,
+        },
         "machinePerHour": 4.2,
         "labor": 5.0,
         "delivery": 7.9,
         "minOrderFee": 11.0,
     },
     "GBP": {
-        "filamentPerKg": {"PLA": 18.5, "PETG": 21.5, "ABS": 22.5, "TPU": 29},
+        "filamentPerKg": {
+            "PLA": 18.5,
+            "PETG": 21.5,
+            "ABS": 22.5,
+            "TPU": 29,
+            "STANDARD_RESIN": 39,
+            "TOUGH_RESIN": 55,
+            "CLEAR_RESIN": 48,
+        },
         "machinePerHour": 3.6,
         "labor": 4.5,
         "delivery": 6.5,
         "minOrderFee": 9.5,
     },
     "CAD": {
-        "filamentPerKg": {"PLA": 30, "PETG": 35, "ABS": 37, "TPU": 48},
+        "filamentPerKg": {
+            "PLA": 30,
+            "PETG": 35,
+            "ABS": 37,
+            "TPU": 48,
+            "STANDARD_RESIN": 66,
+            "TOUGH_RESIN": 92,
+            "CLEAR_RESIN": 82,
+        },
         "machinePerHour": 6.2,
         "labor": 7.5,
         "delivery": 11.5,
         "minOrderFee": 16.0,
     },
     "AED": {
-        "filamentPerKg": {"PLA": 82, "PETG": 96, "ABS": 100, "TPU": 130},
+        "filamentPerKg": {
+            "PLA": 82,
+            "PETG": 96,
+            "ABS": 100,
+            "TPU": 130,
+            "STANDARD_RESIN": 176,
+            "TOUGH_RESIN": 250,
+            "CLEAR_RESIN": 220,
+        },
         "machinePerHour": 17,
         "labor": 20,
         "delivery": 30,
         "minOrderFee": 45.0,
     },
     "TRY": {
-        "filamentPerKg": {"PLA": 780, "PETG": 920, "ABS": 960, "TPU": 1240},
+        "filamentPerKg": {
+            "PLA": 780,
+            "PETG": 920,
+            "ABS": 960,
+            "TPU": 1240,
+            "STANDARD_RESIN": 1650,
+            "TOUGH_RESIN": 2350,
+            "CLEAR_RESIN": 2050,
+        },
         "machinePerHour": 155,
         "labor": 190,
         "delivery": 180,
         "minOrderFee": 420.0,
     },
     "JPY": {
-        "filamentPerKg": {"PLA": 3400, "PETG": 4000, "ABS": 4200, "TPU": 5400},
+        "filamentPerKg": {
+            "PLA": 3400,
+            "PETG": 4000,
+            "ABS": 4200,
+            "TPU": 5400,
+            "STANDARD_RESIN": 7400,
+            "TOUGH_RESIN": 10400,
+            "CLEAR_RESIN": 9200,
+        },
         "machinePerHour": 690,
         "labor": 850,
         "delivery": 1100,
@@ -136,22 +230,115 @@ def validate_model_bytes(ext: str, data: bytes) -> None:
     raise ModelValidationError(400, "Unsupported model format.")
 
 
-def compute_stl_volume_cm3(data: bytes) -> float:
+def compute_stl_mesh_stats(data: bytes) -> dict:
     if len(data) < 84:
-        return 0.0
+        return {"volume_cm3": 0.0, "dims_mm": {"x": 0.0, "y": 0.0, "z": 0.0}}
     tri_count = struct.unpack("<I", data[80:84])[0]
-    if 84 + tri_count * 50 != len(data):
-        return 0.0
+    if 84 + tri_count * 50 != len(data) or tri_count == 0:
+        return {"volume_cm3": 0.0, "dims_mm": {"x": 0.0, "y": 0.0, "z": 0.0}}
+
     vol_mm3 = 0.0
+    min_x = min_y = min_z = float("inf")
+    max_x = max_y = max_z = float("-inf")
     offset = 84
     for _ in range(tri_count):
         x0, y0, z0, x1, y1, z1, x2, y2, z2 = struct.unpack_from("<9f", data, offset + 12)
+        min_x = min(min_x, x0, x1, x2)
+        min_y = min(min_y, y0, y1, y2)
+        min_z = min(min_z, z0, z1, z2)
+        max_x = max(max_x, x0, x1, x2)
+        max_y = max(max_y, y0, y1, y2)
+        max_z = max(max_z, z0, z1, z2)
         cx = y1 * z2 - z1 * y2
         cy = z1 * x2 - x1 * z2
         cz = x1 * y2 - y1 * x2
         vol_mm3 += (x0 * cx + y0 * cy + z0 * cz) / 6.0
         offset += 50
-    return abs(vol_mm3) / 1000.0
+
+    return {
+        "volume_cm3": abs(vol_mm3) / 1000.0,
+        "dims_mm": {
+            "x": max(0.0, max_x - min_x),
+            "y": max(0.0, max_y - min_y),
+            "z": max(0.0, max_z - min_z),
+        },
+    }
+
+
+def compute_stl_volume_cm3(data: bytes) -> float:
+    return float(compute_stl_mesh_stats(data)["volume_cm3"])
+
+
+def fits_printer_volume(dims_mm: dict, printer_id: str) -> bool:
+    prof = PRINTER_PROFILES.get(printer_id)
+    if not prof:
+        return False
+    bv = prof["build_volume_mm"]
+    return (
+        dims_mm.get("x", 0.0) <= bv["x"]
+        and dims_mm.get("y", 0.0) <= bv["y"]
+        and dims_mm.get("z", 0.0) <= bv["z"]
+    )
+
+
+def route_printer_for_dimensions(
+    dims_mm: dict,
+    requested_printer: str,
+    material: str,
+) -> Tuple[str, Optional[str]]:
+    """Route to the right printer profile; auto-escalates FDM 220 -> Large FDM 350 when oversized."""
+    is_resin_mat = material.endswith("_RESIN")
+    if requested_printer == "sla_resin" or (requested_printer == "auto" and is_resin_mat):
+        warning = None
+        if dims_mm.get("x", 0.0) > 0 and not fits_printer_volume(dims_mm, "sla_resin"):
+            warning = "Part exceeds 192 x 120 x 240 mm MSLA vat; consider FDM 350 or scaling down."
+        return "sla_resin", warning
+
+    if requested_printer in {"generic_fdm_220", "large_fdm_350"}:
+        if (
+            requested_printer == "generic_fdm_220"
+            and dims_mm.get("x", 0.0) > 0
+            and not fits_printer_volume(dims_mm, "generic_fdm_220")
+            and fits_printer_volume(dims_mm, "large_fdm_350")
+        ):
+            return (
+                "large_fdm_350",
+                "Auto-routed from FDM 220 to Large-Format FDM 350 (350 x 350 x 400 mm).",
+            )
+        return requested_printer, None
+
+    # requested_printer == "auto" for FDM materials
+    if dims_mm.get("x", 0.0) > 0 and not fits_printer_volume(dims_mm, "generic_fdm_220"):
+        if fits_printer_volume(dims_mm, "large_fdm_350"):
+            return (
+                "large_fdm_350",
+                "Auto-routed to Large-Format FDM 350 based on part dimensions.",
+            )
+        return "large_fdm_350", "Part exceeds largest 350 x 350 x 400 mm build chamber."
+    return "generic_fdm_220", None
+
+
+def estimate_resin_slicing(
+    stats: dict,
+    material: str,
+    layer_height_mm: float,
+    supports: bool,
+) -> Tuple[int, float, float, int]:
+    """MSLA layer-based estimation: full-layer UV exposure + wash/cure time."""
+    density = MATERIAL_DENSITIES.get(material, 1.18)
+    lh = max(0.025, min(0.10, float(layer_height_mm)))
+    dims = stats.get("dims_mm", {})
+    height_mm = max(1.0, float(dims.get("y") or dims.get("z") or 20.0))
+    layers = max(1, math.ceil(height_mm / lh))
+
+    vol_cm3 = max(0.5, float(stats.get("volume_cm3") or 0.0))
+    model_grams = vol_cm3 * density
+    support_grams = model_grams * 0.14 if supports else 0.0
+    total_grams = model_grams + support_grams
+
+    # 8.5s average exposure + peel/lift per layer + 15 min wash & UV cure
+    print_time_sec = int(round(layers * 8.5 + 900))
+    return print_time_sec, total_grams, support_grams, layers
 
 
 def parse_gcode(path: Path, density: float = 1.24) -> Tuple[int, float, float, int]:
@@ -221,17 +408,24 @@ def calculate_authoritative_quote(
     delivery_enabled: bool,
     tax_rate_pct: float,
     failure_risk_pct: float,
+    printer: str = "generic_fdm_220",
     admin_overrides: Optional[dict] = None,
 ) -> dict:
     curr_key = currency if currency in CURRENCIES else "IRR"
     tier_key = tier if tier in SHOP_TIERS else "standard"
     mat_key = material if material in MATERIAL_DENSITIES else "PLA"
+    printer_key = printer if printer in PRINTER_PROFILES else "generic_fdm_220"
 
     c_conf = CURRENCIES[curr_key]
     t_conf = SHOP_TIERS[tier_key]
+    p_conf = PRINTER_PROFILES[printer_key]
 
     filament_per_kg = float(c_conf["filamentPerKg"][mat_key])
-    machine_per_hour = float(c_conf["machinePerHour"]) * float(t_conf["machineMultiplier"])
+    machine_per_hour = (
+        float(c_conf["machinePerHour"])
+        * float(t_conf["machineMultiplier"])
+        * float(p_conf["machineMultiplier"])
+    )
     labor = float(c_conf["labor"]) * float(t_conf["laborMultiplier"])
     delivery_fee = float(c_conf["delivery"])
     min_order_fee = float(c_conf["minOrderFee"])
@@ -277,6 +471,8 @@ def calculate_authoritative_quote(
     return {
         "currency": curr_key,
         "tier": tier_key,
+        "printer": printer_key,
+        "process": p_conf["process"],
         "quantity": qty,
         "material_cost": raw_material_cost,
         "machine_cost": raw_machine_cost,

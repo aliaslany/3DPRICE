@@ -9,6 +9,8 @@ import {
 } from "react";
 import * as THREE from "three";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
+import CheckoutModal from "./components/CheckoutModal";
+import OrderPortalSection from "./components/OrderPortalSection";
 import QuoteBreakdown, {
   AutoOrientSuggestion,
   SavedQuoteItem,
@@ -17,25 +19,40 @@ import QuoteSheetModal from "./components/QuoteSheetModal";
 import SampleCatalogSection from "./components/SampleCatalogSection";
 import type { PrintSimulatorHandle } from "./components/PrintSimulator3D";
 import {
+  advanceOrderStatusRecord,
+  fetchOrderById,
+  loadOrdersFromStorage,
+  OrderItem,
+  OrderRecord,
+  OrderStatus,
+  payOrderRecord,
+  saveOrdersToStorage,
+} from "./utils/orderPortal";
+import {
   computeFileSha256,
   publishShareableQuote,
   resolveSharedQuoteFromUrl,
   SharedQuoteDocument,
 } from "./utils/quoteShare";
 import {
-  BUILD_VOLUME_MM,
   CURRENCIES,
   CURRENCY_LIST,
   CurrencyCode,
+  FDM_MATERIALS,
   FILAMENT_COLORS,
   formatDuration,
   formatMoney,
   MATERIALS,
   MaterialId,
+  PRINTER_PROFILES,
+  PrinterId,
+  PrinterMode,
+  routePrinter,
   SAMPLE_OBJECTS,
   SampleObjectMeta,
   SHOP_TIERS,
   ShopTierId,
+  SLA_MATERIALS,
 } from "./data/catalog";
 import {
   computeQuoteFromMetrics,
@@ -60,6 +77,7 @@ import {
   Lang,
   MATERIAL_I18N,
   PARAMETRIC_NAMES,
+  PRINTER_I18N,
   SAMPLE_I18N,
   TIER_I18N,
   UI_COPY,
@@ -84,6 +102,7 @@ type BackendOverride = {
 
 type PersistedPrefs = {
   viewMode: ViewMode;
+  printerMode: PrinterMode;
   currencyCode: CurrencyCode;
   shopTierId: ShopTierId;
   material: MaterialId;
@@ -118,6 +137,7 @@ function loadInitialPrefs(): PersistedPrefs {
   const defaultCurr = CURRENCIES.IRR;
   const fallback: PersistedPrefs = {
     viewMode: "operator",
+    printerMode: "auto",
     currencyCode: "IRR",
     shopTierId: "standard",
     material: "PETG",
@@ -153,12 +173,18 @@ function loadInitialPrefs(): PersistedPrefs {
       parsed.shopTierId && parsed.shopTierId in SHOP_TIERS
         ? parsed.shopTierId
         : fallback.shopTierId;
+    const printerMode: PrinterMode =
+      parsed.printerMode === "auto" ||
+      (parsed.printerMode && parsed.printerMode in PRINTER_PROFILES)
+        ? parsed.printerMode
+        : fallback.printerMode;
     return {
       ...fallback,
       ...parsed,
       currencyCode: currCode,
       material: mat,
       shopTierId: tier,
+      printerMode,
       viewMode: parsed.viewMode === "customer" ? "customer" : "operator",
     };
   } catch {
@@ -220,6 +246,7 @@ export default function App() {
 
   // Print & View Mode configuration (persisted)
   const [viewMode, setViewMode] = useState<ViewMode>(initialPrefs.viewMode);
+  const [printerMode, setPrinterMode] = useState<PrinterMode>(initialPrefs.printerMode);
   const [material, setMaterial] = useState<MaterialId>(initialPrefs.material);
   const [layerHeight, setLayerHeight] = useState<number>(initialPrefs.layerHeight);
   const [infill, setInfill] = useState<number>(initialPrefs.infill);
@@ -253,6 +280,11 @@ export default function App() {
   const [activeModelSha256, setActiveModelSha256] = useState<string | null>(null);
   const [activeQuoteSheet, setActiveQuoteSheet] = useState<SharedQuoteDocument | null>(null);
   const [shareStatus, setShareStatus] = useState<string | null>(null);
+  const [orders, setOrders] = useState<OrderRecord[]>(loadOrdersFromStorage);
+  const [selectedOrderId, setSelectedOrderId] = useState<string>(
+    () => loadOrdersFromStorage()[0]?.id || "ORD-DEMO4812"
+  );
+  const [showCheckout, setShowCheckout] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
@@ -279,6 +311,7 @@ export default function App() {
   useEffect(() => {
     const payload: PersistedPrefs = {
       viewMode,
+      printerMode,
       currencyCode,
       shopTierId,
       material,
@@ -305,6 +338,7 @@ export default function App() {
     }
   }, [
     viewMode,
+    printerMode,
     currencyCode,
     shopTierId,
     material,
@@ -334,7 +368,12 @@ export default function App() {
     }
   }, [savedQuotes]);
 
-  // Compute SHA-256 fingerprint for active uploaded/sample file & resolve shared URL quote
+  // Persist customer orders portal state
+  useEffect(() => {
+    saveOrdersToStorage(orders);
+  }, [orders]);
+
+  // Compute SHA-256 fingerprint for active uploaded/sample file & resolve shared URL quote / order
   useEffect(() => {
     if (!activeFile || objectMode === "parametric") {
       setActiveModelSha256(null);
@@ -356,6 +395,22 @@ export default function App() {
         setActiveQuoteSheet(doc);
       }
     });
+    const params = new URLSearchParams(window.location.search);
+    const orderParam = params.get("order");
+    if (orderParam) {
+      fetchOrderById(orderParam, apiEndpoint).then((found) => {
+        if (cancelled) return;
+        if (found) {
+          setOrders((prev) => [found, ...prev.filter((o) => o.id !== found.id)]);
+          setSelectedOrderId(found.id);
+        } else {
+          setSelectedOrderId(orderParam.toUpperCase());
+        }
+        setTimeout(() => {
+          document.getElementById("orders")?.scrollIntoView({ behavior: "smooth" });
+        }, 200);
+      });
+    }
     return () => {
       cancelled = true;
     };
@@ -454,18 +509,75 @@ export default function App() {
 
   const handleMaterialChange = (nextMat: MaterialId) => {
     setMaterial(nextMat);
+    setBackendOverride(null);
     const curr = CURRENCIES[currencyCode];
     setFilamentPerKg(
       curr.decimals === 0
         ? Math.round(curr.filamentPerKg[nextMat])
         : Number(curr.filamentPerKg[nextMat].toFixed(2))
     );
+    if (SLA_MATERIALS.includes(nextMat)) {
+      if (printerMode === "generic_fdm_220" || printerMode === "large_fdm_350") {
+        setPrinterMode("sla_resin");
+      }
+      if (layerHeight > 0.1) setLayerHeight(0.05);
+    } else {
+      if (printerMode === "sla_resin") {
+        setPrinterMode("auto");
+      }
+      if (layerHeight < 0.08) setLayerHeight(0.2);
+    }
+  };
+
+  const handlePrinterModeChange = (nextMode: PrinterMode) => {
+    setPrinterMode(nextMode);
+    setBackendOverride(null);
+    const curr = CURRENCIES[currencyCode];
+    if (nextMode === "sla_resin") {
+      if (!SLA_MATERIALS.includes(material)) {
+        const nextMat: MaterialId = "STANDARD_RESIN";
+        setMaterial(nextMat);
+        setFilamentPerKg(
+          curr.decimals === 0
+            ? Math.round(curr.filamentPerKg[nextMat])
+            : Number(curr.filamentPerKg[nextMat].toFixed(2))
+        );
+      }
+      if (layerHeight > 0.1 || layerHeight < 0.025) setLayerHeight(0.05);
+    } else if (nextMode === "generic_fdm_220" || nextMode === "large_fdm_350") {
+      if (SLA_MATERIALS.includes(material)) {
+        const nextMat: MaterialId = "PETG";
+        setMaterial(nextMat);
+        setFilamentPerKg(
+          curr.decimals === 0
+            ? Math.round(curr.filamentPerKg[nextMat])
+            : Number(curr.filamentPerKg[nextMat].toFixed(2))
+        );
+      }
+      const profile = PRINTER_PROFILES[nextMode];
+      if (layerHeight < profile.layerMinMm || layerHeight > profile.layerMaxMm) {
+        setLayerHeight(profile.defaultLayerMm);
+      }
+    }
   };
 
   const handleTierChange = (nextTier: ShopTierId) => {
     setShopTierId(nextTier);
     syncRates(currencyCode, material, nextTier);
   };
+
+  const printerRouting = useMemo(
+    () =>
+      routePrinter(
+        analysis?.dims || { x: 0, y: 0, z: 0 },
+        printerMode,
+        material
+      ),
+    [analysis, printerMode, material]
+  );
+  const activePrinterId: PrinterId = printerRouting.printerId;
+  const activePrinter = PRINTER_PROFILES[activePrinterId];
+  const isSlaPrinter = activePrinter.process === "SLA";
 
   const printConfig: PrintConfig = useMemo(
     () => ({
@@ -475,14 +587,16 @@ export default function App() {
       walls,
       supports,
       supportAngle,
+      printerId: activePrinterId,
     }),
-    [material, layerHeight, infill, walls, supports, supportAngle]
+    [material, layerHeight, infill, walls, supports, supportAngle, activePrinterId]
   );
 
   const costConfig: CostConfig = useMemo(
     () => ({
       filamentPerKg,
       machinePerHour,
+      printerMachineMultiplier: activePrinter.machineMultiplier,
       labor,
       delivery,
       deliveryEnabled,
@@ -495,6 +609,7 @@ export default function App() {
     [
       filamentPerKg,
       machinePerHour,
+      activePrinter.machineMultiplier,
       labor,
       delivery,
       deliveryEnabled,
@@ -672,37 +787,90 @@ export default function App() {
     setSlicingBusy(true);
     setApiStatusNote(null);
 
-    const form = new FormData();
-    form.append("file", targetFile);
-    form.append("material", material);
-    form.append("layerHeight", String(layerHeight));
-    form.append("infill", String(infill));
-    form.append("walls", String(walls));
-    form.append("supports", String(supports));
-    form.append("supportAngle", String(supportAngle));
-    form.append("currency", currencyCode);
-    form.append("tier", shopTierId);
-    form.append("quantity", String(quantity));
-    form.append("deliveryEnabled", String(deliveryEnabled));
-    form.append("taxRatePct", String(taxRatePct));
-    form.append("failureRiskPct", String(failureRiskPct));
-    form.append("filamentPerKg", String(filamentPerKg));
-    form.append("machinePerHour", String(machinePerHour));
-    form.append("labor", String(labor));
-    form.append("delivery", String(deliveryEnabled ? delivery : 0));
-    form.append("markup", String(markup));
+    const buildForm = () => {
+      const form = new FormData();
+      form.append("file", targetFile);
+      form.append("printer", printerMode);
+      form.append("material", material);
+      form.append("layerHeight", String(layerHeight));
+      form.append("infill", String(infill));
+      form.append("walls", String(walls));
+      form.append("supports", String(supports));
+      form.append("supportAngle", String(supportAngle));
+      form.append("currency", currencyCode);
+      form.append("tier", shopTierId);
+      form.append("quantity", String(quantity));
+      form.append("deliveryEnabled", String(deliveryEnabled));
+      form.append("taxRatePct", String(taxRatePct));
+      form.append("failureRiskPct", String(failureRiskPct));
+      form.append("filamentPerKg", String(filamentPerKg));
+      form.append("machinePerHour", String(machinePerHour));
+      form.append("labor", String(labor));
+      form.append("delivery", String(deliveryEnabled ? delivery : 0));
+      form.append("markup", String(markup));
+      return form;
+    };
 
     try {
       const base = endpoint.replace(/\/+$/, "");
-      const res = await fetch(`${base}/api/slice`, { method: "POST", body: form });
-      if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
-      setBackendOverride({
-        weight_g: data.weight_g,
-        print_time_sec: data.print_time_sec,
-        layers: data.layers,
+      const enqueueRes = await fetch(`${base}/api/slice/jobs`, {
+        method: "POST",
+        body: buildForm(),
       });
-      setApiStatusNote(t.apiVerifiedNote);
+
+      if (enqueueRes.status === 404 || enqueueRes.status === 405) {
+        const res = await fetch(`${base}/api/slice`, {
+          method: "POST",
+          body: buildForm(),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        setBackendOverride({
+          weight_g: data.weight_g,
+          print_time_sec: data.print_time_sec,
+          layers: data.layers,
+        });
+        setApiStatusNote(t.apiVerifiedNote);
+        return;
+      }
+
+      if (!enqueueRes.ok) throw new Error(await enqueueRes.text());
+      let job = await enqueueRes.json();
+
+      if (job.status === "completed" && job.result) {
+        setBackendOverride({
+          weight_g: job.result.weight_g,
+          print_time_sec: job.result.print_time_sec,
+          layers: job.result.layers,
+        });
+        setApiStatusNote(t.apiVerifiedNote);
+        return;
+      }
+
+      setApiStatusNote(t.apiQueuedNote);
+      const jobId = String(job.job_id || "");
+      for (let attempt = 0; attempt < 60 && jobId; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        const pollRes = await fetch(
+          `${base}/api/slice/jobs/${encodeURIComponent(jobId)}`
+        );
+        if (!pollRes.ok) throw new Error(await pollRes.text());
+        job = await pollRes.json();
+        if (job.status === "running") {
+          setApiStatusNote(t.apiSlicingWorkerNote);
+        } else if (job.status === "completed" && job.result) {
+          setBackendOverride({
+            weight_g: job.result.weight_g,
+            print_time_sec: job.result.print_time_sec,
+            layers: job.result.layers,
+          });
+          setApiStatusNote(t.apiVerifiedNote);
+          return;
+        } else if (job.status === "failed") {
+          throw new Error(job.error || "Slice job failed");
+        }
+      }
+      throw new Error("Slice job timed out");
     } catch {
       setBackendOverride(null);
       setApiStatusNote(t.apiFallbackNote);
@@ -725,6 +893,7 @@ export default function App() {
         quantity,
         weightG: estimate.weightG,
         printTimeSec: estimate.printTimeSec,
+        printerId: activePrinterId,
         currencyCode,
         unitPrice: estimate.quote.unitPrice,
         total: estimate.quote.total,
@@ -825,13 +994,86 @@ export default function App() {
 
   const handleScaleToFit = () => {
     if (!estimate) return;
+    const bed = activePrinter.buildVolumeMm;
     const ratio = Math.min(
-      BUILD_VOLUME_MM.x / Math.max(0.01, estimate.dims.x),
-      BUILD_VOLUME_MM.y / Math.max(0.01, estimate.dims.z),
-      BUILD_VOLUME_MM.z / Math.max(0.01, estimate.dims.y)
+      bed.x / Math.max(0.01, estimate.dims.x),
+      bed.y / Math.max(0.01, estimate.dims.z),
+      bed.z / Math.max(0.01, estimate.dims.y)
     );
     const nextPct = Math.max(5, Math.floor(scalePct * ratio * 0.94));
     setScalePct(nextPct);
+  };
+
+  const checkoutItems: OrderItem[] = useMemo(() => {
+    const matchingSaved = savedQuotes.filter((q) => q.currencyCode === currencyCode);
+    if (matchingSaved.length > 0) {
+      return matchingSaved.map((q) => ({
+        modelName: q.modelName,
+        material: q.material,
+        layerHeight: q.layerHeight,
+        infill: q.infill,
+        supports: q.supports,
+        quantity: q.quantity,
+        weightG: q.weightG,
+        printTimeSec: q.printTimeSec,
+        unitPrice: q.unitPrice,
+        total: q.total,
+      }));
+    }
+    if (!estimate) return [];
+    return [
+      {
+        modelName: activeModelName,
+        material,
+        layerHeight,
+        infill: isSlaPrinter ? 100 : infill,
+        supports,
+        quantity,
+        weightG: estimate.weightG,
+        printTimeSec: estimate.printTimeSec,
+        unitPrice: estimate.quote.unitPrice,
+        total: estimate.quote.total,
+      },
+    ];
+  }, [
+    savedQuotes,
+    currencyCode,
+    estimate,
+    activeModelName,
+    material,
+    layerHeight,
+    isSlaPrinter,
+    infill,
+    supports,
+    quantity,
+  ]);
+
+  const checkoutTotal = useMemo(
+    () => checkoutItems.reduce((acc, item) => acc + item.total, 0),
+    [checkoutItems]
+  );
+
+  const handleOrderCreated = (order: OrderRecord) => {
+    setOrders((prev) => [order, ...prev.filter((o) => o.id !== order.id)]);
+    setSelectedOrderId(order.id);
+    setTimeout(() => {
+      document.getElementById("orders")?.scrollIntoView({ behavior: "smooth" });
+    }, 120);
+  };
+
+  const handlePayPortalOrder = async (order: OrderRecord) => {
+    const updated = await payOrderRecord(order, apiEndpoint);
+    setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+    setSelectedOrderId(updated.id);
+  };
+
+  const handleAdvancePortalStatus = async (
+    order: OrderRecord,
+    nextStatus: OrderStatus
+  ) => {
+    const updated = await advanceOrderStatusRecord(order, nextStatus, apiEndpoint);
+    setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+    setSelectedOrderId(updated.id);
   };
 
   const rotateAxis = (axis: keyof RotationSteps) => {
@@ -860,11 +1102,17 @@ export default function App() {
   );
 
   const activeQualityPreset = useMemo(() => {
+    if (isSlaPrinter) {
+      if (Math.abs(layerHeight - 0.1) < 0.008) return "draft";
+      if (Math.abs(layerHeight - 0.05) < 0.008) return "standard";
+      if (Math.abs(layerHeight - 0.025) < 0.008) return "fine";
+      return "custom";
+    }
     if (Math.abs(layerHeight - 0.28) < 0.01 && infill === 15) return "draft";
     if (Math.abs(layerHeight - 0.2) < 0.01 && infill === 20) return "standard";
     if (Math.abs(layerHeight - 0.12) < 0.01 && infill === 30) return "fine";
     return "custom";
-  }, [layerHeight, infill]);
+  }, [layerHeight, infill, isSlaPrinter]);
 
   return (
     <div className="site" id="top" dir={lang === "fa" ? "rtl" : "ltr"}>
@@ -877,6 +1125,7 @@ export default function App() {
         <nav>
           <a href="#workspace">{t.navSimulator}</a>
           <a href="#catalog">{t.navCatalog}</a>
+          <a href="#orders">{t.navOrders}</a>
           <a href="#process">{t.navProcess}</a>
           <a
             href="https://github.com/aliaslany/3DPRICE"
@@ -1279,6 +1528,7 @@ export default function App() {
                 ref={simulatorRef}
                 file={objectMode === "parametric" ? null : activeFile}
                 parametricGeometry={parametricGeometry}
+                buildVolumeMm={activePrinter.buildVolumeMm}
                 scalePct={scalePct}
                 unitMultiplier={unitMultiplier}
                 rotation={rotation}
@@ -1330,9 +1580,12 @@ export default function App() {
                   }`}
                 >
                   {!estimate.flags.exceedsBed
-                    ? `${t.fitsBed} ${BUILD_VOLUME_MM.x}×${BUILD_VOLUME_MM.y}×${BUILD_VOLUME_MM.z}`
+                    ? `${t.fitsBed} ${activePrinter.buildVolumeMm.x}×${activePrinter.buildVolumeMm.y}×${activePrinter.buildVolumeMm.z}`
                     : t.exceedsBed}
                 </div>
+              )}
+              {printerRouting.autoRoutedFrom && (
+                <div className="auto-route-pill">{t.autoRoutedNotice}</div>
               )}
             </div>
 
@@ -1522,9 +1775,31 @@ export default function App() {
             <div className="panel-title">
               <b>{t.printSettingsTitle}</b>
               <small dir="ltr">
-                {MATERIALS[material].density} g/cm³ · {MATERIALS[material].nozzleTemp}°C
+                {isSlaPrinter
+                  ? `${MATERIALS[material].density} g/cm³ · 405nm UV`
+                  : `${MATERIALS[material].density} g/cm³ · ${MATERIALS[material].nozzleTemp}°C`}
               </small>
             </div>
+
+            <label>
+              {t.printerLabel}
+              <select
+                value={printerMode}
+                onChange={(e) =>
+                  handlePrinterModeChange(e.target.value as PrinterMode)
+                }
+              >
+                <option value="auto">{t.printerAutoOption}</option>
+                {(Object.keys(PRINTER_PROFILES) as PrinterId[]).map((pid) => (
+                  <option key={pid} value={pid}>
+                    {PRINTER_I18N[lang][pid].name}
+                  </option>
+                ))}
+              </select>
+              <span className="printer-tag">
+                {PRINTER_I18N[lang][activePrinterId].spec}
+              </span>
+            </label>
 
             <label>
               {t.materialField}
@@ -1532,7 +1807,12 @@ export default function App() {
                 value={material}
                 onChange={(e) => handleMaterialChange(e.target.value as MaterialId)}
               >
-                {(Object.keys(MATERIALS) as MaterialId[]).map((m) => (
+                {(printerMode === "auto"
+                  ? (Object.keys(MATERIALS) as MaterialId[])
+                  : isSlaPrinter
+                  ? SLA_MATERIALS
+                  : FDM_MATERIALS
+                ).map((m) => (
                   <option key={m} value={m}>
                     {MATERIAL_I18N[lang][m].name}
                   </option>
@@ -1548,9 +1828,9 @@ export default function App() {
                     type="button"
                     className={activeQualityPreset === "draft" ? "active" : ""}
                     onClick={() => {
-                      setLayerHeight(0.28);
-                      setInfill(15);
-                      setWalls(2);
+                      setLayerHeight(isSlaPrinter ? 0.1 : 0.28);
+                      setInfill(isSlaPrinter ? 100 : 15);
+                      setWalls(isSlaPrinter ? 3 : 2);
                     }}
                   >
                     {t.tierDraft}
@@ -1559,8 +1839,8 @@ export default function App() {
                     type="button"
                     className={activeQualityPreset === "standard" ? "active" : ""}
                     onClick={() => {
-                      setLayerHeight(0.2);
-                      setInfill(20);
+                      setLayerHeight(isSlaPrinter ? 0.05 : 0.2);
+                      setInfill(isSlaPrinter ? 100 : 20);
                       setWalls(3);
                     }}
                   >
@@ -1570,9 +1850,9 @@ export default function App() {
                     type="button"
                     className={activeQualityPreset === "fine" ? "active" : ""}
                     onClick={() => {
-                      setLayerHeight(0.12);
-                      setInfill(30);
-                      setWalls(4);
+                      setLayerHeight(isSlaPrinter ? 0.025 : 0.12);
+                      setInfill(isSlaPrinter ? 100 : 30);
+                      setWalls(isSlaPrinter ? 3 : 4);
                     }}
                   >
                     {t.tierFine}
@@ -1583,39 +1863,45 @@ export default function App() {
               <>
                 <label>
                   {t.layerHeightField}{" "}
-                  <output dir="ltr">{layerHeight.toFixed(2)} mm</output>
+                  <output dir="ltr">
+                    {layerHeight.toFixed(isSlaPrinter ? 3 : 2)} mm
+                  </output>
                   <input
                     type="range"
-                    min={0.08}
-                    max={0.28}
-                    step={0.02}
+                    min={activePrinter.layerMinMm}
+                    max={activePrinter.layerMaxMm}
+                    step={activePrinter.layerStepMm}
                     value={layerHeight}
                     onChange={(e) => setLayerHeight(+e.target.value)}
                   />
                 </label>
 
-                <label>
-                  {t.infillField} <output dir="ltr">{infill}%</output>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={infill}
-                    onChange={(e) => setInfill(+e.target.value)}
-                  />
-                </label>
+                {!isSlaPrinter && (
+                  <>
+                    <label>
+                      {t.infillField} <output dir="ltr">{infill}%</output>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={infill}
+                        onChange={(e) => setInfill(+e.target.value)}
+                      />
+                    </label>
 
-                <label>
-                  {t.wallsField} <output dir="ltr">{walls}</output>
-                  <input
-                    type="range"
-                    min={1}
-                    max={8}
-                    value={walls}
-                    onChange={(e) => setWalls(+e.target.value)}
-                  />
-                </label>
+                    <label>
+                      {t.wallsField} <output dir="ltr">{walls}</output>
+                      <input
+                        type="range"
+                        min={1}
+                        max={8}
+                        value={walls}
+                        onChange={(e) => setWalls(+e.target.value)}
+                      />
+                    </label>
+                  </>
+                )}
               </>
             )}
 
@@ -1823,6 +2109,22 @@ export default function App() {
             <button
               type="button"
               className="slice"
+              onClick={() => setShowCheckout(true)}
+              disabled={!estimate}
+            >
+              {t.checkoutBtn} (
+              <span dir="ltr">
+                {checkoutItems.length > 0
+                  ? formatMoney(checkoutTotal, currency)
+                  : "—"}
+              </span>
+              )
+            </button>
+
+            <button
+              type="button"
+              className="ghost-btn"
+              style={{ width: "100%", marginTop: "8px" }}
               onClick={addCurrentToSavedQuotes}
               disabled={!estimate}
             >
@@ -1867,7 +2169,7 @@ export default function App() {
             </strong>
             <span>
               {estimate
-                ? `${estimate.layers} L @ ${layerHeight.toFixed(2)}mm · ${t.watertightNote}`
+                ? `${estimate.layers} L @ ${layerHeight.toFixed(isSlaPrinter ? 3 : 2)}mm · ${t.watertightNote}`
                 : "—"}
             </span>
           </div>
@@ -1909,6 +2211,7 @@ export default function App() {
           onApplyUnitMultiplier={(mult) => setUnitMultiplier(mult)}
           onAddSavedQuote={addCurrentToSavedQuotes}
           onOpenPdfQuote={openPdfQuoteSheet}
+          onCheckout={() => setShowCheckout(true)}
           onShareLink={handleShareCurrentQuote}
           shareStatus={shareStatus}
           onRemoveSavedQuote={(id) =>
@@ -1928,6 +2231,20 @@ export default function App() {
         shopTierId={shopTierId}
         onSelectSample={(s) => selectSample(s, true)}
         onSelectCurrency={handleCurrencyChange}
+      />
+
+      <OrderPortalSection
+        lang={lang}
+        viewMode={viewMode}
+        orders={orders}
+        selectedOrderId={selectedOrderId}
+        apiBase={apiEndpoint}
+        onSelectOrderId={setSelectedOrderId}
+        onPayOrder={handlePayPortalOrder}
+        onAdvanceStatus={handleAdvancePortalStatus}
+        onOrderFetched={(found) =>
+          setOrders((prev) => [found, ...prev.filter((o) => o.id !== found.id)])
+        }
       />
 
       <section className="process" id="process">
@@ -2010,6 +2327,7 @@ export default function App() {
         <div>
           <a href="#workspace">{t.navSimulator}</a>
           <a href="#catalog">{t.navCatalog}</a>
+          <a href="#orders">{t.navOrders}</a>
           <a href="#process">{t.navProcess}</a>
           <a
             href="https://github.com/aliaslany/3DPRICE"
@@ -2028,6 +2346,20 @@ export default function App() {
           apiBase={apiEndpoint}
           viewMode={viewMode}
           onClose={() => setActiveQuoteSheet(null)}
+        />
+      )}
+
+      {showCheckout && checkoutItems.length > 0 && (
+        <CheckoutModal
+          lang={lang}
+          currency={currency}
+          printerId={activePrinterId}
+          items={checkoutItems}
+          total={checkoutTotal}
+          deliveryEnabled={deliveryEnabled}
+          apiBase={apiEndpoint}
+          onOrderCreated={handleOrderCreated}
+          onClose={() => setShowCheckout(false)}
         />
       )}
     </div>

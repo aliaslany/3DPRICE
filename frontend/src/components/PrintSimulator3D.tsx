@@ -19,6 +19,7 @@ export type { RotationSteps };
 type Props = {
   file: File | null;
   parametricGeometry: THREE.BufferGeometry | null;
+  buildVolumeMm?: { x: number; y: number; z: number };
   scalePct: number;
   unitMultiplier: number;
   rotation: RotationSteps;
@@ -37,6 +38,21 @@ type Props = {
   onOrientationCandidates?: (candidates: OrientationCandidate[]) => void;
   onLoadError?: (msg: string | null) => void;
 };
+
+function buildRectangularGridGeometry(width: number, depth: number, step = 10): THREE.BufferGeometry {
+  const hw = width / 2;
+  const hd = depth / 2;
+  const pts: number[] = [];
+  for (let x = -hw; x <= hw + 0.01; x += step) {
+    pts.push(x, 0, -hd, x, 0, hd);
+  }
+  for (let z = -hd; z <= hd + 0.01; z += step) {
+    pts.push(-hw, 0, z, hw, 0, z);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+  return g;
+}
 
 function makeMaterial(
   materialId: MaterialId,
@@ -131,6 +147,7 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
   {
     file,
     parametricGeometry,
+    buildVolumeMm = BUILD_VOLUME_MM,
     scalePct,
     unitMultiplier,
     rotation,
@@ -157,6 +174,7 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const pivotRef = useRef<THREE.Group | null>(null);
+  const chamberGroupRef = useRef<THREE.Group | null>(null);
   const loadedModelRef = useRef<THREE.Object3D | null>(null);
   const supportMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const slicePlaneHelperRef = useRef<THREE.Group | null>(null);
@@ -262,49 +280,10 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
     rim.position.set(-160, 140, -140);
     scene.add(rim);
 
-    // Build plate 220x220mm grid
-    const bedGrid = new THREE.GridHelper(
-      BUILD_VOLUME_MM.x,
-      22,
-      0x413c59,
-      0x1d1e28
-    );
-    bedGrid.position.y = -0.05;
-    scene.add(bedGrid);
-
-    // Subtle solid bed plate beneath grid
-    const bedPlaneGeom = new THREE.PlaneGeometry(BUILD_VOLUME_MM.x, BUILD_VOLUME_MM.y);
-    bedPlaneGeom.rotateX(-Math.PI / 2);
-    const bedPlane = new THREE.Mesh(
-      bedPlaneGeom,
-      new THREE.MeshBasicMaterial({
-        color: 0x0b0c12,
-        transparent: true,
-        opacity: 0.9,
-      })
-    );
-    bedPlane.position.y = -0.12;
-    bedPlane.userData.isHelper = true;
-    scene.add(bedPlane);
-
-    // 220 x 220 x 250 mm build volume wireframe box
-    const boxGeom = new THREE.BoxGeometry(
-      BUILD_VOLUME_MM.x,
-      BUILD_VOLUME_MM.z,
-      BUILD_VOLUME_MM.y
-    );
-    const edges = new THREE.EdgesGeometry(boxGeom);
-    boxGeom.dispose();
-    const chamberLines = new THREE.LineSegments(
-      edges,
-      new THREE.LineBasicMaterial({
-        color: 0x2c2a3b,
-        transparent: true,
-        opacity: 0.7,
-      })
-    );
-    chamberLines.position.y = BUILD_VOLUME_MM.z / 2;
-    scene.add(chamberLines);
+    // Container group for dynamic build volume bed & cage
+    const chamberGroup = new THREE.Group();
+    scene.add(chamberGroup);
+    chamberGroupRef.current = chamberGroup;
 
     // Pivot group that holds the centered, scaled, rotated model seated at y = 0
     const pivot = new THREE.Group();
@@ -314,25 +293,6 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
     // Active slice cutaway visual ring
     const sliceGroup = new THREE.Group();
     sliceGroup.visible = false;
-    const planeGeom = new THREE.PlaneGeometry(BUILD_VOLUME_MM.x, BUILD_VOLUME_MM.y);
-    planeGeom.rotateX(-Math.PI / 2);
-    const planeMat = new THREE.MeshBasicMaterial({
-      color: 0xaaa0ff,
-      transparent: true,
-      opacity: 0.11,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const sliceMesh = new THREE.Mesh(planeGeom, planeMat);
-    sliceMesh.userData.isHelper = true;
-    sliceGroup.add(sliceMesh);
-
-    const ringGeom = new THREE.EdgesGeometry(new THREE.BoxGeometry(BUILD_VOLUME_MM.x, 0.2, BUILD_VOLUME_MM.y));
-    const ringLine = new THREE.LineSegments(
-      ringGeom,
-      new THREE.LineBasicMaterial({ color: 0xb7aeff, transparent: true, opacity: 0.65 })
-    );
-    sliceGroup.add(ringLine);
     scene.add(sliceGroup);
     slicePlaneHelperRef.current = sliceGroup;
 
@@ -363,22 +323,95 @@ const PrintSimulator3D = forwardRef<PrintSimulatorHandle, Props>(function PrintS
         (supportMeshRef.current.material as THREE.Material).dispose();
       }
       disposeObject(pivot);
-      bedGrid.geometry.dispose();
-      (bedGrid.material as THREE.Material).dispose();
-      bedPlaneGeom.dispose();
-      (bedPlane.material as THREE.Material).dispose();
-      edges.dispose();
-      (chamberLines.material as THREE.Material).dispose();
-      planeGeom.dispose();
-      planeMat.dispose();
-      ringGeom.dispose();
-      (ringLine.material as THREE.Material).dispose();
+      disposeObject(chamberGroup);
+      disposeObject(sliceGroup);
       renderer.dispose();
       if (renderer.domElement.parentElement === host) {
         host.removeChild(renderer.domElement);
       }
     };
   }, []);
+
+  // Rebuild dynamic build chamber & slice plane whenever active printer dimensions change
+  useEffect(() => {
+    const chamberGroup = chamberGroupRef.current;
+    const sliceGroup = slicePlaneHelperRef.current;
+    if (!chamberGroup || !sliceGroup) return;
+
+    while (chamberGroup.children.length > 0) {
+      const child = chamberGroup.children[0];
+      chamberGroup.remove(child);
+      if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+        child.geometry.dispose();
+        (child.material as THREE.Material).dispose();
+      }
+    }
+
+    while (sliceGroup.children.length > 0) {
+      const child = sliceGroup.children[0];
+      sliceGroup.remove(child);
+      if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+        child.geometry.dispose();
+        (child.material as THREE.Material).dispose();
+      }
+    }
+
+    const w = buildVolumeMm.x;
+    const d = buildVolumeMm.y;
+    const h = buildVolumeMm.z;
+
+    const gridGeom = buildRectangularGridGeometry(w, d, 10);
+    const gridLines = new THREE.LineSegments(
+      gridGeom,
+      new THREE.LineBasicMaterial({ color: 0x2b293b, transparent: true, opacity: 0.75 })
+    );
+    gridLines.position.y = -0.05;
+    chamberGroup.add(gridLines);
+
+    const bedPlaneGeom = new THREE.PlaneGeometry(w, d);
+    bedPlaneGeom.rotateX(-Math.PI / 2);
+    const bedPlane = new THREE.Mesh(
+      bedPlaneGeom,
+      new THREE.MeshBasicMaterial({ color: 0x0b0c12, transparent: true, opacity: 0.92 })
+    );
+    bedPlane.position.y = -0.12;
+    bedPlane.userData.isHelper = true;
+    chamberGroup.add(bedPlane);
+
+    const boxGeom = new THREE.BoxGeometry(w, h, d);
+    const edges = new THREE.EdgesGeometry(boxGeom);
+    boxGeom.dispose();
+    const chamberLines = new THREE.LineSegments(
+      edges,
+      new THREE.LineBasicMaterial({ color: 0x353147, transparent: true, opacity: 0.78 })
+    );
+    chamberLines.position.y = h / 2;
+    chamberGroup.add(chamberLines);
+
+    const planeGeom = new THREE.PlaneGeometry(w, d);
+    planeGeom.rotateX(-Math.PI / 2);
+    const sliceMesh = new THREE.Mesh(
+      planeGeom,
+      new THREE.MeshBasicMaterial({
+        color: 0xaaa0ff,
+        transparent: true,
+        opacity: 0.12,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    sliceMesh.userData.isHelper = true;
+    sliceGroup.add(sliceMesh);
+
+    const sliceBox = new THREE.BoxGeometry(w, 0.2, d);
+    const ringGeom = new THREE.EdgesGeometry(sliceBox);
+    sliceBox.dispose();
+    const ringLine = new THREE.LineSegments(
+      ringGeom,
+      new THREE.LineBasicMaterial({ color: 0xb7aeff, transparent: true, opacity: 0.65 })
+    );
+    sliceGroup.add(ringLine);
+  }, [buildVolumeMm.x, buildVolumeMm.y, buildVolumeMm.z]);
 
   // Load model when file or parametricGeometry changes
   useEffect(() => {

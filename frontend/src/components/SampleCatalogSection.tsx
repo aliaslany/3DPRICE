@@ -5,6 +5,7 @@ import {
   CurrencyPreset,
   formatDuration,
   formatMoney,
+  PRINTER_PROFILES,
   SAMPLE_OBJECTS,
   SampleObjectMeta,
   SHOP_TIERS,
@@ -60,11 +61,14 @@ export default function SampleCatalogSection({
         quantity: matrixQty,
       });
 
+      const printerProfile =
+        PRINTER_PROFILES[printConfig.printerId || "generic_fdm_220"];
       const multiCurrency = COMPARE_CURRENCIES.map((code) => {
         const preset = CURRENCIES[code];
         const est = estimatePrintFromGeometry(analysis, printConfig, {
           filamentPerKg: preset.filamentPerKg[printConfig.material],
           machinePerHour: preset.machinePerHour * tier.machineMultiplier,
+          printerMachineMultiplier: printerProfile.machineMultiplier,
           labor: preset.labor * tier.laborMultiplier,
           delivery: preset.delivery,
           deliveryEnabled: costConfig.deliveryEnabled,
@@ -96,9 +100,13 @@ export default function SampleCatalogSection({
           <p>
             {t.catalogSub} (
             <span dir="ltr">
-              {printConfig.material}, {printConfig.layerHeight.toFixed(2)}mm,{" "}
-              {printConfig.infill}% infill, {printConfig.walls}w, supports{" "}
-              {printConfig.supports ? "ON" : "OFF"}
+              {printConfig.printerId || "generic_fdm_220"} · {printConfig.material},{" "}
+              {printConfig.layerHeight.toFixed(printConfig.printerId === "sla_resin" ? 3 : 2)}mm,{" "}
+              {printConfig.printerId === "sla_resin"
+                ? `supports ${printConfig.supports ? "ON" : "OFF"}`
+                : `${printConfig.infill}% infill, ${printConfig.walls}w, supports ${
+                    printConfig.supports ? "ON" : "OFF"
+                  }`}
             </span>
             ).
           </p>

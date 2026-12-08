@@ -1,5 +1,11 @@
 import * as THREE from "three";
-import { BUILD_VOLUME_MM, MATERIALS, MaterialId } from "../data/catalog";
+import {
+  MATERIALS,
+  MaterialId,
+  PRINTER_PROFILES,
+  PrinterId,
+  ProcessType,
+} from "../data/catalog";
 
 export type SupportPillar = {
   x: number;
@@ -41,6 +47,7 @@ export type GeometryAnalysis = {
 
 export type PrintConfig = {
   material: MaterialId;
+  printerId?: PrinterId;
   layerHeight: number;
   infill: number;
   walls: number;
@@ -51,6 +58,7 @@ export type PrintConfig = {
 export type CostConfig = {
   filamentPerKg: number;
   machinePerHour: number;
+  printerMachineMultiplier?: number;
   labor: number;
   delivery: number;
   deliveryEnabled: boolean;
@@ -113,6 +121,8 @@ export type SimulationEstimate = {
   layers: number;
   printTimeSec: number;
   filamentMeters: number;
+  printerId: PrinterId;
+  process: ProcessType;
   supportPillars: SupportPillar[];
   warnings: string[];
   flags: PrintabilityFlags;
@@ -326,8 +336,10 @@ export function computeQuoteFromMetrics(
   cost: CostConfig
 ): QuoteBreakdown {
   const qty = Math.max(1, Math.round(cost.quantity || 1));
+  const machineMult = Math.max(0.1, cost.printerMachineMultiplier ?? 1);
   const unitMaterialCost = (weightG / 1000) * Math.max(0, cost.filamentPerKg);
-  const unitMachineCost = (printTimeSec / 3600) * Math.max(0, cost.machinePerHour);
+  const unitMachineCost =
+    (printTimeSec / 3600) * Math.max(0, cost.machinePerHour) * machineMult;
   const materialCost = unitMaterialCost * qty;
   const machineCost = unitMachineCost * qty;
 
@@ -381,12 +393,20 @@ export function estimatePrintFromGeometry(
   cost: CostConfig
 ): SimulationEstimate {
   const matSpec = MATERIALS[print.material];
+  const printerId: PrinterId =
+    print.printerId ||
+    (matSpec.process === "SLA" ? "sla_resin" : "generic_fdm_220");
+  const printer = PRINTER_PROFILES[printerId];
+  const isSla = printer.process === "SLA";
   const volumeMm3 = analysis.volumeCm3 * 1000;
-  const layerHeight = Math.max(0.06, Math.min(0.32, print.layerHeight));
+  const layerHeight = Math.max(
+    printer.layerMinMm,
+    Math.min(printer.layerMaxMm, print.layerHeight)
+  );
   const walls = Math.max(1, Math.min(10, Math.round(print.walls)));
   const infillFrac = Math.max(0, Math.min(100, print.infill)) / 100;
 
-  // Overhang calculation based on Cura support_angle (measured from vertical)
+  // Overhang calculation based on support_angle (measured from vertical)
   const sinThreshold = Math.sin((print.supportAngle * Math.PI) / 180);
   let overhangAreaMm2 = 0;
   for (let i = 0; i < analysis.downwardFaces.length; i++) {
@@ -425,56 +445,70 @@ export function estimatePrintFromGeometry(
     }
   }
 
-  // Shell + Top/Bottom skin + Infill decomposition calibrated to generic_fdm_220.json
-  const wallThickness = walls * LINE_WIDTH_MM;
-  const topBottomThickness = Math.max(0.8, 5 * layerHeight);
-  const rawShellVolMm3 =
-    analysis.sideAreaMm2 * wallThickness * 0.88 +
-    analysis.flatAreaMm2 * topBottomThickness * 0.85;
+  const layers = Math.max(1, Math.ceil(analysis.dims.y / layerHeight));
+  let modelWeightG = 0;
+  let supportWeightG = 0;
+  let printTimeSec = 0;
+  let filamentMeters = 0;
 
-  const shellVolMm3 =
-    volumeMm3 > 0
-      ? volumeMm3 * (1 - Math.exp(-rawShellVolMm3 / volumeMm3))
-      : 0;
-  const interiorVolMm3 = Math.max(0, volumeMm3 - shellVolMm3);
-  const infillVolMm3 = interiorVolMm3 * infillFrac;
-  const modelExtrudedMm3 = shellVolMm3 + infillVolMm3;
+  if (isSla) {
+    // Industrial MSLA Resin: solid photopolymer cure + fine tree support ratio + wash/cure
+    const modelResinMm3 = volumeMm3;
+    const supportResinMm3 = print.supports ? rawSupportAirVolMm3 * 0.12 : 0;
+    modelWeightG = (modelResinMm3 / 1000) * matSpec.density;
+    supportWeightG = (supportResinMm3 / 1000) * matSpec.density;
+    printTimeSec = Math.round((layers * 8.5) / matSpec.speedFactor + 900);
+    filamentMeters = 0;
+  } else {
+    // FDM slicing physics calibrated to nozzle width & print speed
+    const lineWidth = printer.nozzleOrPixelMm || LINE_WIDTH_MM;
+    const wallThickness = walls * lineWidth;
+    const topBottomThickness = Math.max(0.8, 5 * layerHeight);
+    const rawShellVolMm3 =
+      analysis.sideAreaMm2 * wallThickness * 0.88 +
+      analysis.flatAreaMm2 * topBottomThickness * 0.85;
 
-  // 15% zigzag support density + interface roof allowance
-  const supportExtrudedMm3 = print.supports ? rawSupportAirVolMm3 * 0.165 : 0;
+    const shellVolMm3 =
+      volumeMm3 > 0
+        ? volumeMm3 * (1 - Math.exp(-rawShellVolMm3 / volumeMm3))
+        : 0;
+    const interiorVolMm3 = Math.max(0, volumeMm3 - shellVolMm3);
+    const infillVolMm3 = interiorVolMm3 * infillFrac;
+    const modelExtrudedMm3 = shellVolMm3 + infillVolMm3;
 
-  const modelWeightG = (modelExtrudedMm3 / 1000) * matSpec.density;
-  const supportWeightG = (supportExtrudedMm3 / 1000) * matSpec.density;
+    // 15% zigzag support density + interface roof allowance
+    const supportExtrudedMm3 = print.supports ? rawSupportAirVolMm3 * 0.165 : 0;
+
+    modelWeightG = (modelExtrudedMm3 / 1000) * matSpec.density;
+    supportWeightG = (supportExtrudedMm3 / 1000) * matSpec.density;
+
+    const crossSectionMm2 = lineWidth * layerHeight;
+    const shellPathMm = shellVolMm3 / crossSectionMm2;
+    const infillPathMm = infillVolMm3 / crossSectionMm2;
+    const supportPathMm = supportExtrudedMm3 / crossSectionMm2;
+
+    const basePrintTimeSec =
+      (shellPathMm / 26 + infillPathMm / 56 + supportPathMm / 48) /
+        printer.speedMultiplier +
+      layers * 1.4 +
+      120;
+
+    printTimeSec = Math.round(basePrintTimeSec / matSpec.speedFactor);
+
+    const filamentCrossSectionMm2 =
+      (Math.PI * FILAMENT_DIAMETER_MM * FILAMENT_DIAMETER_MM) / 4;
+    filamentMeters =
+      (modelExtrudedMm3 + supportExtrudedMm3) / filamentCrossSectionMm2 / 1000;
+  }
+
   const weightG = modelWeightG + supportWeightG;
 
-  const layers = Math.max(1, Math.ceil(analysis.dims.y / layerHeight));
-
-  // Path lengths & speeds from generic_fdm_220.json (effective average incl. accel/corners)
-  const crossSectionMm2 = LINE_WIDTH_MM * layerHeight;
-  const shellPathMm = shellVolMm3 / crossSectionMm2;
-  const infillPathMm = infillVolMm3 / crossSectionMm2;
-  const supportPathMm = supportExtrudedMm3 / crossSectionMm2;
-
-  const basePrintTimeSec =
-    shellPathMm / 26 +
-    infillPathMm / 56 +
-    supportPathMm / 48 +
-    layers * 1.4 +
-    120; // warm-up + purge line + skirt
-
-  const printTimeSec = Math.round(basePrintTimeSec / matSpec.speedFactor);
-
-  // Filament length in meters (1.75 mm diameter)
-  const filamentCrossSectionMm2 =
-    (Math.PI * FILAMENT_DIAMETER_MM * FILAMENT_DIAMETER_MM) / 4;
-  const filamentMeters =
-    (modelExtrudedMm3 + supportExtrudedMm3) / filamentCrossSectionMm2 / 1000;
-
-  // Warnings matching real production constraints
+  // Warnings matching active printer's build volume
+  const bv = printer.buildVolumeMm;
   const exceedsBed =
-    analysis.dims.x > BUILD_VOLUME_MM.x ||
-    analysis.dims.z > BUILD_VOLUME_MM.y ||
-    analysis.dims.y > BUILD_VOLUME_MM.z;
+    analysis.dims.x > bv.x ||
+    analysis.dims.z > bv.y ||
+    analysis.dims.y > bv.z;
   const tinyScale =
     analysis.dims.x > 0 &&
     Math.max(analysis.dims.x, analysis.dims.y, analysis.dims.z) < 4;
@@ -484,7 +518,7 @@ export function estimatePrintFromGeometry(
   const warnings: string[] = [];
   if (exceedsBed) {
     warnings.push(
-      `Exceeds ${BUILD_VOLUME_MM.x} × ${BUILD_VOLUME_MM.y} × ${BUILD_VOLUME_MM.z} mm FDM build volume — reduce scale or rotate part.`
+      `Exceeds ${bv.x} × ${bv.y} × ${bv.z} mm ${printer.process} build volume — reduce scale or switch printer.`
     );
   }
   if (tinyScale) {
@@ -503,7 +537,10 @@ export function estimatePrintFromGeometry(
     );
   }
 
-  const quote = computeQuoteFromMetrics(weightG, printTimeSec, cost);
+  const quote = computeQuoteFromMetrics(weightG, printTimeSec, {
+    ...cost,
+    printerMachineMultiplier: printer.machineMultiplier,
+  });
 
   return {
     dims: analysis.dims,
@@ -518,6 +555,8 @@ export function estimatePrintFromGeometry(
     layers,
     printTimeSec,
     filamentMeters,
+    printerId,
+    process: printer.process,
     supportPillars: print.supports ? supportPillars : [],
     warnings,
     flags: {

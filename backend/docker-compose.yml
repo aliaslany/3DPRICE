@@ -1,0 +1,25 @@
+services:
+  slicer-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      CURA_ENGINE: /usr/local/bin/CuraEngine
+      SLICE_WORKERS: "3"
+      SLICE_MAX_CPU_SEC: "120"
+      SLICE_MAX_RAM_MB: "2048"
+      MAX_UPLOAD_BYTES: "52428800"
+      RATE_LIMIT_PER_MIN: "30"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 4g
+    cpus: "2.0"
+    restart: unless-stopped

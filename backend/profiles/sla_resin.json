@@ -1,0 +1,10 @@
+{
+  "name": "PrintCost Industrial MSLA Resin",
+  "process": "SLA",
+  "build_volume_mm": {"x": 192, "y": 120, "z": 240},
+  "layer_height_default_mm": 0.05,
+  "layer_height_range_mm": [0.025, 0.1],
+  "exposure_plus_lift_sec_per_layer": 8.5,
+  "wash_and_cure_overhead_sec": 900,
+  "support_fill_ratio": 0.12
+}

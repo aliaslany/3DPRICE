@@ -1,7 +1,8 @@
-/// Minimal Worker runtime types matching optional commercial D1/R2 bindings.
+/// Minimal Worker runtime types matching optional commercial D1/R2 bindings & payment secrets.
 export interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
   first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
   run(): Promise<{ success: boolean }>;
 }
 
@@ -36,4 +37,8 @@ export interface Env {
   BACKEND_ORIGIN?: string;
   QUOTES_DB?: D1Database;
   MODELS_BUCKET?: R2Bucket;
+  ADMIN_TOKEN?: string;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  ZARINPAL_MERCHANT_ID?: string;
 }

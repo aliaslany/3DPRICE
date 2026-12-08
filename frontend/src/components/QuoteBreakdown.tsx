@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import {
-  BUILD_VOLUME_MM,
   CurrencyPreset,
   formatDuration,
   formatMoney,
+  PRINTER_PROFILES,
+  PrinterId,
 } from "../data/catalog";
 import {
   CostConfig,
@@ -13,7 +14,7 @@ import {
   RotationSteps,
   SimulationEstimate,
 } from "../engine/meshAnalyzer";
-import { Lang, UI_COPY } from "../i18n/translations";
+import { Lang, PRINTER_I18N, UI_COPY } from "../i18n/translations";
 
 export type SavedQuoteItem = {
   id: string;
@@ -25,6 +26,7 @@ export type SavedQuoteItem = {
   quantity: number;
   weightG: number;
   printTimeSec: number;
+  printerId?: PrinterId;
   currencyCode: string;
   unitPrice: number;
   total: number;
@@ -56,6 +58,7 @@ type Props = {
   onApplyUnitMultiplier: (multiplier: number) => void;
   onAddSavedQuote: () => void;
   onOpenPdfQuote: () => void;
+  onCheckout?: () => void;
   onShareLink: () => void;
   shareStatus?: string | null;
   onRemoveSavedQuote: (id: string) => void;
@@ -79,6 +82,7 @@ export default function QuoteBreakdown({
   onApplyUnitMultiplier,
   onAddSavedQuote,
   onOpenPdfQuote,
+  onCheckout,
   onShareLink,
   shareStatus,
   onRemoveSavedQuote,
@@ -87,14 +91,25 @@ export default function QuoteBreakdown({
   const [copied, setCopied] = useState(false);
   const t = UI_COPY[lang];
   const isCustomer = viewMode === "customer";
+  const activePrinterId: PrinterId =
+    estimate?.printerId || printConfig.printerId || "generic_fdm_220";
+  const activePrinter = PRINTER_PROFILES[activePrinterId];
+  const isSla = (estimate?.process || activePrinter.process) === "SLA";
 
   const qualityTiers = useMemo(
-    () => [
-      { id: "draft", label: t.tierDraft, layerHeight: 0.28, infill: 15, walls: 2 },
-      { id: "standard", label: t.tierStandard, layerHeight: 0.2, infill: 20, walls: 3 },
-      { id: "fine", label: t.tierFine, layerHeight: 0.12, infill: 30, walls: 4 },
-    ],
-    [t]
+    () =>
+      isSla
+        ? [
+            { id: "draft", label: t.tierDraft, layerHeight: 0.1, infill: 100, walls: 3 },
+            { id: "standard", label: t.tierStandard, layerHeight: 0.05, infill: 100, walls: 3 },
+            { id: "fine", label: t.tierFine, layerHeight: 0.025, infill: 100, walls: 3 },
+          ]
+        : [
+            { id: "draft", label: t.tierDraft, layerHeight: 0.28, infill: 15, walls: 2 },
+            { id: "standard", label: t.tierStandard, layerHeight: 0.2, infill: 20, walls: 3 },
+            { id: "fine", label: t.tierFine, layerHeight: 0.12, infill: 30, walls: 4 },
+          ],
+    [t, isSla]
   );
 
   const tierEstimates = useMemo(() => {
@@ -224,8 +239,11 @@ export default function QuoteBreakdown({
     const lines = [
       `3DPRICE / PrintCost`,
       `${modelName}`,
+      `${PRINTER_I18N.en[activePrinterId].name}`,
       `${estimate.dims.x.toFixed(1)} × ${estimate.dims.y.toFixed(1)} × ${estimate.dims.z.toFixed(1)} mm (${estimate.volumeCm3.toFixed(2)} cm³)`,
-      `${printConfig.material} · ${printConfig.layerHeight.toFixed(2)}mm · ${printConfig.infill}% · ${printConfig.walls}w`,
+      isSla
+        ? `${printConfig.material} · ${printConfig.layerHeight.toFixed(3)}mm UV · supports ${printConfig.supports ? "ON" : "OFF"}`
+        : `${printConfig.material} · ${printConfig.layerHeight.toFixed(2)}mm · ${printConfig.infill}% · ${printConfig.walls}w`,
       `${t.metricTime}: ${formatDuration(estimate.printTimeSec, lang)} · ${estimate.weightG.toFixed(1)} g · ${estimate.layers}L`,
       `${t.quantityField}: ×${costConfig.quantity}`,
       `${t.rowTotal} (${currency.code}): ${formatMoney(quote.total, currency)}`,
@@ -313,8 +331,8 @@ export default function QuoteBreakdown({
               <b>{t.printabilityNotice}</b>
               <span>
                 {lang === "fa"
-                  ? `ابعاد قطعه از فضای چاپ ${BUILD_VOLUME_MM.x} × ${BUILD_VOLUME_MM.y} × ${BUILD_VOLUME_MM.z} میلی‌متر بزرگ‌تر است.`
-                  : `Exceeds ${BUILD_VOLUME_MM.x} × ${BUILD_VOLUME_MM.y} × ${BUILD_VOLUME_MM.z} mm FDM build volume — reduce scale or rotate part.`}
+                  ? `ابعاد قطعه از فضای چاپ ${activePrinter.buildVolumeMm.x} × ${activePrinter.buildVolumeMm.y} × ${activePrinter.buildVolumeMm.z} میلی‌متر (${PRINTER_I18N.fa[activePrinterId].name}) بزرگ‌تر است.`
+                  : `Exceeds ${activePrinter.buildVolumeMm.x} × ${activePrinter.buildVolumeMm.y} × ${activePrinter.buildVolumeMm.z} mm build volume (${PRINTER_I18N.en[activePrinterId].name}) — reduce scale or rotate part.`}
               </span>
               <button type="button" className="warn-action-btn" onClick={onScaleToFit}>
                 {t.scaleToFitBtn}
@@ -385,6 +403,11 @@ export default function QuoteBreakdown({
               <h3>{isCustomer ? t.breakdownCustomerTitle : t.breakdownTitle}</h3>
             </div>
             <div className="quote-actions">
+              {onCheckout && (
+                <button type="button" className="ghost-btn accent" onClick={onCheckout}>
+                  {t.checkoutBtn}
+                </button>
+              )}
               <button type="button" className="ghost-btn accent" onClick={onOpenPdfQuote}>
                 {t.openPdfQuote}
               </button>
@@ -402,6 +425,8 @@ export default function QuoteBreakdown({
               </button>
             </div>
           </div>
+
+          {isSla && <p className="card-sub">{t.resinHollowNote}</p>}
 
           <div className="stacked-bar" aria-label="Cost distribution">
             {segments.map((seg) => (
@@ -567,8 +592,9 @@ export default function QuoteBreakdown({
             {tierEstimates.map(({ tier, est }) => {
               const active =
                 Math.abs(printConfig.layerHeight - tier.layerHeight) < 0.005 &&
-                printConfig.infill === tier.infill &&
-                printConfig.walls === tier.walls;
+                (isSla ||
+                  (printConfig.infill === tier.infill &&
+                    printConfig.walls === tier.walls));
               return (
                 <button
                   type="button"
@@ -581,7 +607,9 @@ export default function QuoteBreakdown({
                   <div className="tier-top">
                     <b>{tier.label}</b>
                     <span dir="ltr">
-                      {tier.layerHeight.toFixed(2)} mm · {tier.infill}% · {tier.walls}w
+                      {isSla
+                        ? `${tier.layerHeight.toFixed(3)} mm · UV`
+                        : `${tier.layerHeight.toFixed(2)} mm · ${tier.infill}% · ${tier.walls}w`}
                     </span>
                   </div>
                   <div className="tier-metrics">

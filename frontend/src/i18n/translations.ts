@@ -1,4 +1,4 @@
-import type { CurrencyCode, MaterialId, ShopTierId } from "../data/catalog";
+import type { CurrencyCode, MaterialId, PrinterId, ShopTierId } from "../data/catalog";
 import type { ParametricKind } from "../engine/parametricBuilder";
 
 export type Lang = "fa" | "en";
@@ -105,6 +105,18 @@ export const MATERIAL_I18N: Record<
       name: "TPU 95A (لاستیکی و انعطاف‌پذیر)",
       summary: "سرعت چاپ پایین‌تر، مناسب واشر، ضربه‌گیر و قطعات انعطاف‌پذیر",
     },
+    STANDARD_RESIN: {
+      name: "رزین استاندارد MSLA (دقت ۵۰ میکرون)",
+      summary: "سطح بسیار صاف و دقیق برای مینیاتور، جواهرسازی و نمونه بصری",
+    },
+    TOUGH_RESIN: {
+      name: "رزین مهندسی مقاوم (ABS-Like)",
+      summary: "مقاومت ضربه بالا برای کیس، قطعات صنعتی و فیکسچرهای دقیق",
+    },
+    CLEAR_RESIN: {
+      name: "رزین شفاف نوری (Clear UV)",
+      summary: "قطعات شفاف، کانال‌های سیالات و لنزهای نوری",
+    },
   },
   en: {
     PLA: {
@@ -122,6 +134,52 @@ export const MATERIAL_I18N: Record<
     TPU: {
       name: "TPU 95A (Flexible Elastomer)",
       summary: "Slow print speed, flexible impact-absorbing grips & gaskets",
+    },
+    STANDARD_RESIN: {
+      name: "Standard Photopolymer Resin",
+      summary: "Smooth 50-micron MSLA finish for miniatures & visual models",
+    },
+    TOUGH_RESIN: {
+      name: "ABS-Like Tough Engineering Resin",
+      summary: "High-impact functional housings, snap-fits & precision jigs",
+    },
+    CLEAR_RESIN: {
+      name: "Optical Clear UV Resin",
+      summary: "Translucent fluidic channels, lenses & optical housings",
+    },
+  },
+};
+
+export const PRINTER_I18N: Record<
+  Lang,
+  Record<PrinterId, { name: string; spec: string }>
+> = {
+  fa: {
+    generic_fdm_220: {
+      name: "پرینتر FDM استاندارد (۲۲۰×۲۲۰×۲۵۰)",
+      spec: "نازل 0.4mm · سرعت استاندارد",
+    },
+    large_fdm_350: {
+      name: "پرینتر FDM صنعتی بزرگ (۳۵۰×۳۵۰×۴۰۰)",
+      spec: "نازل 0.6mm · قطعات بزرگ و سریع",
+    },
+    sla_resin: {
+      name: "پرینتر رزینی MSLA دقیق (۱۹۲×۱۲۰×۲۴۰)",
+      spec: "رزولوشن 35µm · رزین UV",
+    },
+  },
+  en: {
+    generic_fdm_220: {
+      name: "Standard FDM 220 (220×220×250)",
+      spec: "0.4mm nozzle · general parts",
+    },
+    large_fdm_350: {
+      name: "Large-Format FDM 350 (350×350×400)",
+      spec: "0.6mm nozzle · oversized & fast",
+    },
+    sla_resin: {
+      name: "Industrial MSLA Resin (192×120×240)",
+      spec: "35µm XY · high-detail resin",
     },
   },
 };
@@ -418,6 +476,49 @@ export const UI_COPY = {
     sheetColItem: "شرح هزینه",
     sheetColAmount: "مبلغ",
     sheetSourceNote: "موتور محاسبه",
+    navOrders: "پیگیری سفارش‌ها",
+    printerLabel: "پرینتر / فناوری",
+    printerAutoOption: "انتخاب هوشمند خودکار (Auto-Route)",
+    autoRoutedNotice: "مدل به‌صورت خودکار به پرینتر بزرگ ۳۵۰×۳۵۰×۴۰۰ هدایت شد.",
+    resinHollowNote: "رزین UV جامد + ساپورت درختی (شست‌وشو و کیور ۱۵ دقیقه‌ای)",
+    apiQueuedNote: "در صف پردازش سندباکس قرار گرفت",
+    apiSlicingWorkerNote: "در حال اسلایس ایزوله در کارگر...",
+    checkoutBtn: "ثبت سفارش و پرداخت →",
+    checkoutEyebrow: "تسویه و ارسال به خط تولید",
+    checkoutTitle: "تکمیل مشخصات و پرداخت سفارش",
+    checkoutPayTitle: "تایید پرداخت و ورود به صف تولید",
+    checkoutItemsLabel: "اقلام سفارش",
+    checkoutPhoneLabel: "شماره تماس",
+    checkoutEmailLabel: "ایمیل",
+    checkoutAddressLabel: "آدرس ارسال",
+    checkoutAddressPlaceholder: "شهر، خیابان، پلاک، کد پستی...",
+    checkoutGatewayLabel: "روش / درگاه پرداخت",
+    gwZarinpal: "درگاه زرین‌پال / شاپرک",
+    gwStripe: "Stripe / کارت بین‌المللی",
+    gwBank: "حواله بانکی / پیش‌فاکتور سازمانی",
+    checkoutNameRequired: "لطفاً نام سفارش‌دهنده را وارد کنید.",
+    checkoutError: "خطا در ثبت سفارش.",
+    checkoutSubmitBtn: "ایجاد سفارش و ادامه پرداخت →",
+    orderCreatedBadge: "سفارش با موفقیت ثبت شد",
+    checkoutSandboxHint: "در حالت دمو/تست گیت‌هاب‌پیجز، می‌توانید پرداخت آزمایشی را فوری شبیه‌سازی کرده و سفارش را وارد صف تولید کنید.",
+    checkoutPayNowBtn: "پرداخت و ارسال به صف چاپ ✓",
+    checkoutPayLaterBtn: "ثبت بدون پرداخت (در انتظار پرداخت)",
+    portalEyebrow: "۰۳ / پورتال پرداخت و وضعیت لحظه‌ای سفارش",
+    portalTitleTop: "پیگیری زنده سفارش",
+    portalTitleAccent: "در خط تولید.",
+    trackOrderBtn: "جست‌وجو",
+    orderNotFound: "سفارشی با این کد پیدا نشد.",
+    recentOrdersLabel: "سفارش‌های اخیر",
+    paidBadge: "پرداخت‌شده",
+    unpaidBadge: "در انتظار پرداخت",
+    advanceStageLabel: "مرحله بعد",
+    stPendingPayment: "در انتظار پرداخت",
+    stQueued: "در صف چاپ",
+    stSlicing: "در حال اسلایس",
+    stPrinting: "در حال پرینت",
+    stQc: "کنترل کیفیت",
+    stShipped: "ارسال شده",
+    stDelivered: "تحویل داده شد",
   },
   en: {
     pageTitle: "3DPRICE — 3D Object Simulator & Quote Engine",
@@ -635,5 +736,48 @@ export const UI_COPY = {
     sheetColItem: "Line Item",
     sheetColAmount: "Amount",
     sheetSourceNote: "Pricing engine",
+    navOrders: "Orders & Status",
+    printerLabel: "Printer & Process",
+    printerAutoOption: "Smart Auto-Route (FDM 220 → 350 / SLA)",
+    autoRoutedNotice: "Auto-routed oversized part to Large-Format FDM 350 (350×350×400 mm).",
+    resinHollowNote: "Cured UV photopolymer + tree supports + 15m wash/cure",
+    apiQueuedNote: "Queued in sandboxed worker",
+    apiSlicingWorkerNote: "Slicing inside isolated worker...",
+    checkoutBtn: "Checkout & Pay →",
+    checkoutEyebrow: "PRODUCTION CHECKOUT",
+    checkoutTitle: "Order details & payment gateway",
+    checkoutPayTitle: "Confirm payment & enter print queue",
+    checkoutItemsLabel: "Order Items",
+    checkoutPhoneLabel: "Phone",
+    checkoutEmailLabel: "Email",
+    checkoutAddressLabel: "Shipping Address",
+    checkoutAddressPlaceholder: "Street, city, postal code...",
+    checkoutGatewayLabel: "Payment Gateway",
+    gwZarinpal: "Zarinpal / Shetab",
+    gwStripe: "Stripe Card / Apple Pay",
+    gwBank: "Bank Transfer / PO",
+    checkoutNameRequired: "Please enter customer or company name.",
+    checkoutError: "Failed to create order.",
+    checkoutSubmitBtn: "Create Order & Continue to Payment →",
+    orderCreatedBadge: "ORDER CREATED",
+    checkoutSandboxHint: "In static GitHub Pages mode or unconfigured Stripe/Zarinpal secrets, confirm sandbox payment immediately to queue the print.",
+    checkoutPayNowBtn: "Complete Payment & Queue Print ✓",
+    checkoutPayLaterBtn: "Save as Unpaid Order",
+    portalEyebrow: "03 / PAYMENT & LIVE ORDER STATUS PORTAL",
+    portalTitleTop: "Track every order",
+    portalTitleAccent: "from slice to delivery.",
+    trackOrderBtn: "Track",
+    orderNotFound: "No order found for that ID.",
+    recentOrdersLabel: "Recent Orders",
+    paidBadge: "PAID",
+    unpaidBadge: "UNPAID",
+    advanceStageLabel: "Advance",
+    stPendingPayment: "Pending Payment",
+    stQueued: "Queued",
+    stSlicing: "Slicing",
+    stPrinting: "Printing",
+    stQc: "Quality Check",
+    stShipped: "Shipped",
+    stDelivered: "Delivered",
   },
 } as const;

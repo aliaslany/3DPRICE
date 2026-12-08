@@ -1,0 +1,30 @@
+{
+  "version": 4,
+  "name": "PrintCost Large Format FDM 350",
+  "metadata": {"type": "machine", "setting_version": "25"},
+  "settings": {
+    "machine_width": 350,
+    "machine_depth": 350,
+    "machine_height": 400,
+    "machine_nozzle_size": 0.6,
+    "machine_filament_diameter": 1.75,
+    "layer_height": 0.24,
+    "layer_height_0": 0.24,
+    "line_width": 0.6,
+    "wall_line_count": 3,
+    "top_layers": 4,
+    "bottom_layers": 4,
+    "infill_sparse_density": 20,
+    "infill_pattern": "gyroid",
+    "speed_print": 85,
+    "speed_wall": 45,
+    "speed_infill": 100,
+    "support_enable": true,
+    "support_angle": 55,
+    "support_pattern": "zigzag",
+    "support_density": 15,
+    "adhesion_type": "skirt",
+    "material_print_temperature": 215,
+    "material_bed_temperature": 65
+  }
+}

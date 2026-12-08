@@ -1,3 +1,5 @@
+import asyncio
+import hashlib
 import struct
 import tempfile
 import unittest
@@ -6,26 +8,30 @@ from pathlib import Path
 from app.pricing import (
     ModelValidationError,
     calculate_authoritative_quote,
+    compute_stl_mesh_stats,
     compute_stl_volume_cm3,
+    estimate_resin_slicing,
     parse_gcode,
+    route_printer_for_dimensions,
     validate_model_bytes,
 )
+from app.slice_queue import SliceJobQueue, SliceJobRequest
 
 
-def make_unit_cube_binary_stl() -> bytes:
+def make_box_binary_stl(wx: float, wy: float, wz: float) -> bytes:
     tris = [
-        ((0, 0, 0), (0, 10, 0), (10, 10, 0)),
-        ((0, 0, 0), (10, 10, 0), (10, 0, 0)),
-        ((0, 0, 10), (10, 0, 10), (10, 10, 10)),
-        ((0, 0, 10), (10, 10, 10), (0, 10, 10)),
-        ((0, 0, 0), (10, 0, 0), (10, 0, 10)),
-        ((0, 0, 0), (10, 0, 10), (0, 0, 10)),
-        ((0, 10, 0), (0, 10, 10), (10, 10, 10)),
-        ((0, 10, 0), (10, 10, 10), (10, 10, 0)),
-        ((0, 0, 0), (0, 0, 10), (0, 10, 10)),
-        ((0, 0, 0), (0, 10, 10), (0, 10, 0)),
-        ((10, 0, 0), (10, 10, 0), (10, 10, 10)),
-        ((10, 0, 0), (10, 10, 10), (10, 0, 10)),
+        ((0, 0, 0), (0, wy, 0), (wx, wy, 0)),
+        ((0, 0, 0), (wx, wy, 0), (wx, 0, 0)),
+        ((0, 0, wz), (wx, 0, wz), (wx, wy, wz)),
+        ((0, 0, wz), (wx, wy, wz), (0, wy, wz)),
+        ((0, 0, 0), (wx, 0, 0), (wx, 0, wz)),
+        ((0, 0, 0), (wx, 0, wz), (0, 0, wz)),
+        ((0, wy, 0), (0, wy, wz), (wx, wy, wz)),
+        ((0, wy, 0), (wx, wy, wz), (wx, wy, 0)),
+        ((0, 0, 0), (0, 0, wz), (0, wy, wz)),
+        ((0, 0, 0), (0, wy, wz), (0, wy, 0)),
+        ((wx, 0, 0), (wx, wy, 0), (wx, wy, wz)),
+        ((wx, 0, 0), (wx, wy, wz), (wx, 0, wz)),
     ]
     buf = bytearray(b"test stl" + b"\x00" * 72)
     buf.extend(struct.pack("<I", len(tris)))
@@ -36,7 +42,7 @@ def make_unit_cube_binary_stl() -> bytes:
 
 class BackendCommercialTests(unittest.TestCase):
     def test_stl_validation_and_volume(self):
-        stl = make_unit_cube_binary_stl()
+        stl = make_box_binary_stl(10, 10, 10)
         validate_model_bytes(".stl", stl)
         self.assertAlmostEqual(compute_stl_volume_cm3(stl), 1.0, places=4)
 
@@ -106,6 +112,60 @@ class BackendCommercialTests(unittest.TestCase):
         self.assertGreater(batch["batch_discount"], 0)
         self.assertGreater(batch["tax_amount"], 0)
         self.assertAlmostEqual(batch["unit_price"], batch["total"] / 10.0, places=6)
+
+    def test_multi_printer_and_resin_routing(self):
+        # Small FDM auto-routes to generic_fdm_220
+        p1, _ = route_printer_for_dimensions({"x": 100, "y": 80, "z": 60}, "auto", "PLA")
+        self.assertEqual(p1, "generic_fdm_220")
+
+        # Oversized FDM (>220mm) auto-routes to large_fdm_350
+        p2, note = route_printer_for_dimensions({"x": 280, "y": 240, "z": 280}, "auto", "PETG")
+        self.assertEqual(p2, "large_fdm_350")
+        self.assertIsNotNone(note)
+
+        # Resin material routes to sla_resin
+        p3, _ = route_printer_for_dimensions({"x": 40, "y": 60, "z": 40}, "auto", "TOUGH_RESIN")
+        self.assertEqual(p3, "sla_resin")
+
+        stats = compute_stl_mesh_stats(make_box_binary_stl(40, 50, 40))
+        sec, grams, sup_g, layers = estimate_resin_slicing(stats, "TOUGH_RESIN", 0.05, True)
+        self.assertEqual(layers, 1000)
+        self.assertGreater(sec, 900)
+        self.assertGreater(grams, sup_g)
+
+    def test_queued_sla_worker_and_dedup_cache(self):
+        async def run_flow():
+            q = SliceJobQueue(worker_count=1)
+            stl = make_box_binary_stl(30, 40, 30)
+            req = SliceJobRequest(
+                ext=".stl",
+                data=stl,
+                model_sha256=hashlib.sha256(stl).hexdigest(),
+                material="STANDARD_RESIN",
+                layer_height=0.05,
+                infill=100,
+                walls=3,
+                supports=True,
+                support_angle=55,
+                printer="sla_resin",
+                currency="USD",
+                tier="standard",
+                quantity=2,
+                delivery_enabled=False,
+                tax_rate_pct=0,
+                failure_risk_pct=5,
+            )
+            first = await q.run_and_wait(req)
+            self.assertEqual(first["printer"], "sla_resin")
+            self.assertFalse(first["cached"])
+            self.assertGreater(first["total"], 0)
+
+            second = await q.run_and_wait(req)
+            self.assertTrue(second["cached"])
+            self.assertEqual(second["total"], first["total"])
+            await q.shutdown()
+
+        asyncio.run(run_flow())
 
 
 if __name__ == "__main__":
